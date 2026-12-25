@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.walker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = (project.property("versionCode") as String).toInt()
+        versionName = project.property("versionName") as String
     }
     buildFeatures { compose = true }
     compileOptions {
