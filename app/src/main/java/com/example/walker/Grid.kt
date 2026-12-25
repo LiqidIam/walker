@@ -4,10 +4,11 @@ import kotlin.math.*
 
 data class Cell(val x: Int, val y: Int)
 
-/** Сетка = XYZ-тайлы Web Mercator на зуме Z (при Z=17 ~85 м на широте Н.Новгорода). */
+/** Сетка в проекции Web Mercator: N клеток по окружности мира, ~49 м на широте Н.Новгорода. */
 object Grid {
-    const val Z = 17
-    private val n = 1 shl Z
+    const val N = 450000
+    private const val n = N
+    fun cellMeters(lat: Double) = 40075016.7 * cos(Math.toRadians(lat)) / N
 
     fun cellOf(lat: Double, lon: Double): Cell {
         val x = floor((lon + 180.0) / 360.0 * n).toInt()

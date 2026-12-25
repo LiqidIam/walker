@@ -4,6 +4,11 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.Color
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.LineLayer
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,7 +64,8 @@ class MainActivity : ComponentActivity() {
                     val tracking by Repo.tracking.collectAsState()
                     Button(
                         onClick = { if (tracking) stopService(Intent(this@MainActivity, TrackingService::class.java)) else start() },
-                        modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp)
+                        modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp),
+                        border = BorderStroke(2.dp, Color(0xFF1B5E20))
                     ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку") }
                 }
             }
@@ -80,10 +86,10 @@ fun Hud(modifier: Modifier) {
     val xp = profile?.xp ?: 0
     val lvl = Game.level(xp)
     val from = Game.xpAt(lvl); val to = Game.xpAt(lvl + 1)
-    Card(modifier.fillMaxWidth()) {
+    Card(modifier.fillMaxWidth(), border = BorderStroke(1.5.dp, Color(0xFF424242))) {
         Column(Modifier.padding(12.dp)) {
             Text("Уровень $lvl  ·  монеты: ${profile?.coins ?: 0}  ·  клеток: $cells")
-            LinearProgressIndicator(progress = { ((xp - from).toFloat() / (to - from)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            LinearProgressIndicator(progress = { ((xp - from).toFloat() / (to - from)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), trackColor = Color(0xFF9E9E9E))
             Text("XP $xp / $to", style = MaterialTheme.typography.labelSmall)
         }
     }
@@ -117,12 +123,23 @@ fun WalkMap(modifier: Modifier) {
     LaunchedEffect(Unit) {
         mapView.getMapAsync { m ->
             m.cameraPosition = org.maplibre.android.camera.CameraPosition.Builder().target(LatLng(56.3269, 44.0059)).zoom(15.0).build()
+            m.setMinZoomPreference(MIN_ZOOM)
+            val d = ctx.resources.displayMetrics.density
+            m.uiSettings.compassGravity = Gravity.BOTTOM or Gravity.END
+            m.uiSettings.setCompassMargins(0, 0, (12 * d).toInt(), (120 * d).toInt())
             m.setStyle(STYLE_URL) { style ->
                 style.addSource(GeoJsonSource("cells", emptyFc()))
                 style.addSource(GeoJsonSource("chests", emptyFc()))
                 style.addSource(GeoJsonSource("me", emptyFc()))
-                style.addLayer(FillLayer("cells-fill", "cells").withProperties(fillColor("#2ecc71"), fillOpacity(0.45f), fillOutlineColor("#1e8449")))
-                style.addLayer(CircleLayer("chests-c", "chests").withProperties(circleRadius(9f), circleColor("#f1c40f"), circleStrokeColor("#7d6608"), circleStrokeWidth(2f)))
+                style.addLayer(FillLayer("cells-fill", "cells").withProperties(fillColor("#2ecc71"), fillOpacity(0.45f)))
+                style.addLayer(LineLayer("cells-line", "cells").withProperties(
+                    lineColor("#145a32"),
+                    lineWidth(Expression.interpolate(Expression.linear(), Expression.zoom(),
+                        Expression.stop(11, 0.6f), Expression.stop(15, 1.2f), Expression.stop(19, 2.2f)))))
+                style.addLayer(CircleLayer("chests-c", "chests").withProperties(
+                    circleRadius(Expression.interpolate(Expression.linear(), Expression.zoom(),
+                        Expression.stop(11, 3.5f), Expression.stop(14, 6f), Expression.stop(17, 11f), Expression.stop(19, 16f))),
+                    circleColor("#f1c40f"), circleStrokeColor("#7d6608"), circleStrokeWidth(2f)))
                 style.addLayer(CircleLayer("me-c", "me").withProperties(circleRadius(8f), circleColor("#2980b9"), circleStrokeColor("#ffffff"), circleStrokeWidth(3f)))
                 m.addOnCameraIdleListener { idle.update { it + 1 } }
                 map = m
@@ -146,24 +163,32 @@ fun WalkMap(modifier: Modifier) {
     AndroidView(factory = { mapView }, modifier = modifier)
 }
 
+const val MIN_ZOOM = 10.8
+
 private suspend fun refresh(m: MapLibreMap) {
     val style = m.style ?: return
     val cellsSrc = style.getSourceAs<GeoJsonSource>("cells") ?: return
     val chestSrc = style.getSourceAs<GeoJsonSource>("chests") ?: return
-    if (m.cameraPosition.zoom < 13.0) { cellsSrc.setGeoJson(emptyFc()); chestSrc.setGeoJson(emptyFc()); return }
     val b = m.projection.visibleRegion.latLngBounds
     val a = Grid.cellOf(b.latitudeNorth, b.longitudeWest)
     val c = Grid.cellOf(b.latitudeSouth, b.longitudeEast)
-    val cells = Repo.dao.cellsIn(a.x, c.x, a.y, c.y)
+    val lat = (b.latitudeNorth + b.latitudeSouth) / 2
+    val cellPx = Grid.cellMeters(lat) / m.projection.getMetersPerPixelAtLatitude(lat)
+    var f = 1
+    while (cellPx * f < 4.0 && f < 4096) f *= 2
+    val blocks = Repo.dao.blocksIn(f, a.x, c.x, a.y, c.y)
     val done = Repo.dao.collectedIds().toSet()
+    val chunks = ((c.x - a.x) / Game.CHUNK + 2).toLong() * ((c.y - a.y) / Game.CHUNK + 2)
     val (cf, kf) = withContext(Dispatchers.Default) {
-        val cf = cells.map {
-            val w = Grid.lon(it.x); val e = Grid.lon(it.x + 1); val n = Grid.lat(it.y); val s = Grid.lat(it.y + 1)
+        val cf = blocks.map {
+            val w = Grid.lon(it.gx * f); val e = Grid.lon((it.gx + 1) * f)
+            val n = Grid.lat(it.gy * f); val s = Grid.lat((it.gy + 1) * f)
             Feature.fromGeometry(Polygon.fromLngLats(listOf(listOf(
                 Point.fromLngLat(w, n), Point.fromLngLat(e, n), Point.fromLngLat(e, s), Point.fromLngLat(w, s), Point.fromLngLat(w, n)))))
         }
-        val kf = Chests.inCells(a, c, LocalDate.now().toEpochDay()).filter { it.id !in done }
-            .map { Feature.fromGeometry(Point.fromLngLat(it.lon, it.lat)) }
+        val kf = if (chunks > 6000) emptyList() else
+            Chests.inCells(a, c, LocalDate.now().toEpochDay()).filter { it.id !in done }
+                .map { Feature.fromGeometry(Point.fromLngLat(it.lon, it.lat)) }
         cf to kf
     }
     cellsSrc.setGeoJson(FeatureCollection.fromFeatures(cf))

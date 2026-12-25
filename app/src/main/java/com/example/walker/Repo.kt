@@ -22,7 +22,7 @@ object Repo {
 
     fun init(ctx: Context) {
         if (::db.isInitialized) return
-        db = Room.databaseBuilder(ctx.applicationContext, AppDb::class.java, "walker.db").build()
+        db = Room.databaseBuilder(ctx.applicationContext, AppDb::class.java, "walker2.db").build()
         scope.launch { db.dao().initProfile(Profile()) }
     }
 

@@ -12,6 +12,8 @@ data class Collected(@PrimaryKey val id: String)
 @Entity(tableName = "profile")
 data class Profile(@PrimaryKey val id: Int = 1, val xp: Int = 0, val coins: Int = 0)
 
+data class Block(val gx: Int, val gy: Int)
+
 @Dao
 interface WalkDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun addCell(c: VisitedCell): Long
@@ -23,6 +25,8 @@ interface WalkDao {
     @Query("SELECT COUNT(*) FROM visited") fun count(): Flow<Int>
     @Query("SELECT * FROM visited WHERE x BETWEEN :x1 AND :x2 AND y BETWEEN :y1 AND :y2 LIMIT 6000")
     suspend fun cellsIn(x1: Int, x2: Int, y1: Int, y2: Int): List<VisitedCell>
+    @Query("SELECT x / :f AS gx, y / :f AS gy FROM visited WHERE x BETWEEN :x1 AND :x2 AND y BETWEEN :y1 AND :y2 GROUP BY gx, gy LIMIT 8000")
+    suspend fun blocksIn(f: Int, x1: Int, x2: Int, y1: Int, y2: Int): List<Block>
     @Query("SELECT id FROM collected") suspend fun collectedIds(): List<String>
 }
 
