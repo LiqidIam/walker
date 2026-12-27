@@ -1,6 +1,7 @@
 name: Build APK
 on:
-  push:
+  release:
+    types: [published]
   workflow_dispatch:
 jobs:
   build:
