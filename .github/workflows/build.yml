@@ -24,6 +24,17 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --stacktrace
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk walker.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: walker-apk
+          path: walker.apk
+      - name: Attach APK to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" walker.apk --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: walker-apk
