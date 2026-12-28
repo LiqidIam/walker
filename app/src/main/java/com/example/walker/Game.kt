@@ -7,7 +7,7 @@ object Game {
     const val MAX_SPEED_MS = 8.0      // ~29 км/ч: быстрее — считаем транспортом, клетки не засчитываем
     const val MAX_ACCURACY_M = 40f
     const val CHEST_RADIUS_M = 35f
-    const val CHUNK = 10              // чанк 10x10 клеток, максимум 1 сундук на чанк в сутки
+    const val CHUNK = 34              // чанк 34x34 клетки (~1,7 км), максимум 1 сундук на чанк в сутки
     const val CHEST_CHANCE = 60       // % чанков с сундуком
 
     fun level(xp: Int) = floor(sqrt(xp / 100.0)).toInt() + 1

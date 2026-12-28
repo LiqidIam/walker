@@ -3,7 +3,11 @@ package com.example.walker
 import android.Manifest
 import android.content.Intent
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import android.view.Gravity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.graphics.Color
@@ -51,23 +55,83 @@ class MainActivity : ComponentActivity() {
         else Toast.makeText(this, "Нужен доступ к геолокации", Toast.LENGTH_LONG).show()
     }
 
+    private var pendingImport by mutableStateOf<Uri?>(null)
+
+    private fun toast(s: String) = runOnUiThread { Toast.makeText(this, s, Toast.LENGTH_LONG).show() }
+
+    private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) Repo.scope.launch {
+            toast(try { Backup.exportTo(this@MainActivity, uri); "Прогресс сохранён" } catch (e: Exception) { "Не удалось сохранить прогресс" })
+        }
+    }
+    private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) pendingImport = uri
+    }
+
+    private fun doImport(uri: Uri, replace: Boolean) {
+        pendingImport = null
+        Repo.scope.launch {
+            toast(try { "Импортировано клеток: " + Backup.importFrom(this@MainActivity, uri, replace) } catch (e: Exception) { "Не удалось импортировать: ${e.message}" })
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Repo.init(this)
         setContent {
             MaterialTheme {
                 val ctx = LocalContext.current
+                var menu by remember { mutableStateOf(false) }
+                var news by remember { mutableStateOf(false) }
+                var hideUpdate by remember { mutableStateOf(false) }
+                val upd by Updater.available.collectAsState()
+                val prog by Updater.progress.collectAsState()
+                val tracking by Repo.tracking.collectAsState()
                 LaunchedEffect(Unit) { Repo.events.collect { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() } }
+                LaunchedEffect(Unit) { Updater.check(ctx, false) }
                 Box(Modifier.fillMaxSize()) {
                     WalkMap(Modifier.fillMaxSize())
-                    Hud(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(8.dp))
-                    val tracking by Repo.tracking.collectAsState()
+                    Hud(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(8.dp)) { menu = true }
+                    VersionLabel(
+                        Updater.currentName(ctx),
+                        Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 8.dp, bottom = 56.dp)
+                    ) { news = true }
                     Button(
                         onClick = { if (tracking) stopService(Intent(this@MainActivity, TrackingService::class.java)) else start() },
                         modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp),
                         border = BorderStroke(2.dp, Color(0xFF1B5E20))
                     ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку") }
                 }
+                if (menu) MenuDialog(
+                    onDismiss = { menu = false },
+                    onExport = { menu = false; exportLauncher.launch("walker-progress.json") },
+                    onImport = { menu = false; importLauncher.launch(arrayOf("*/*")) },
+                    onCheck = {
+                        menu = false
+                        Repo.scope.launch {
+                            val msg = Updater.check(ctx, true)
+                            hideUpdate = false
+                            if (msg != null) toast(msg)
+                        }
+                    },
+                    onNews = { menu = false; news = true }
+                )
+                if (news) {
+                    val text = remember { ctx.assets.open("changelog.txt").bufferedReader().use { it.readText() } }
+                    NewsDialog(Updater.currentName(ctx), text) { news = false }
+                }
+                val u = upd
+                if (u != null && !hideUpdate) UpdateDialog(
+                    info = u, progress = prog,
+                    onInstall = { Repo.scope.launch { Updater.updateNow(this@MainActivity, u) } },
+                    onDismiss = { hideUpdate = true }
+                )
+                val pi = pendingImport
+                if (pi != null) ImportDialog(
+                    onMerge = { doImport(pi, false) },
+                    onReplace = { doImport(pi, true) },
+                    onDismiss = { pendingImport = null }
+                )
             }
         }
     }
@@ -80,17 +144,20 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun Hud(modifier: Modifier) {
+fun Hud(modifier: Modifier, onMenu: () -> Unit) {
     val profile by Repo.dao.profile().collectAsState(null)
     val cells by Repo.dao.count().collectAsState(0)
     val xp = profile?.xp ?: 0
     val lvl = Game.level(xp)
     val from = Game.xpAt(lvl); val to = Game.xpAt(lvl + 1)
     Card(modifier.fillMaxWidth(), border = BorderStroke(1.5.dp, Color(0xFF424242))) {
-        Column(Modifier.padding(12.dp)) {
-            Text("Уровень $lvl  ·  монеты: ${profile?.coins ?: 0}  ·  клеток: $cells")
-            LinearProgressIndicator(progress = { ((xp - from).toFloat() / (to - from)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), trackColor = Color(0xFF9E9E9E))
-            Text("XP $xp / $to", style = MaterialTheme.typography.labelSmall)
+        Row(Modifier.padding(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Уровень $lvl  ·  монеты: ${profile?.coins ?: 0}  ·  клеток: $cells")
+                LinearProgressIndicator(progress = { ((xp - from).toFloat() / (to - from)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), trackColor = Color(0xFF9E9E9E))
+                Text("XP $xp / $to", style = MaterialTheme.typography.labelSmall)
+            }
+            Text("⋮", fontSize = 24.sp, modifier = Modifier.clickable(onClick = onMenu).padding(start = 12.dp, end = 4.dp))
         }
     }
 }

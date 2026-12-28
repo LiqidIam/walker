@@ -27,6 +27,13 @@ interface WalkDao {
     suspend fun cellsIn(x1: Int, x2: Int, y1: Int, y2: Int): List<VisitedCell>
     @Query("SELECT x / :f AS gx, y / :f AS gy FROM visited WHERE x BETWEEN :x1 AND :x2 AND y BETWEEN :y1 AND :y2 GROUP BY gx, gy LIMIT 8000")
     suspend fun blocksIn(f: Int, x1: Int, x2: Int, y1: Int, y2: Int): List<Block>
+    @Query("SELECT * FROM visited") suspend fun allCells(): List<VisitedCell>
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun addCells(l: List<VisitedCell>)
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun addCollectedAll(l: List<Collected>)
+    @Query("SELECT * FROM profile WHERE id = 1") suspend fun profileOnce(): Profile?
+    @Query("UPDATE profile SET xp = :xp, coins = :coins WHERE id = 1") suspend fun setProfile(xp: Int, coins: Int)
+    @Query("DELETE FROM visited") suspend fun clearCells()
+    @Query("DELETE FROM collected") suspend fun clearCollected()
     @Query("SELECT id FROM collected") suspend fun collectedIds(): List<String>
 }
 
