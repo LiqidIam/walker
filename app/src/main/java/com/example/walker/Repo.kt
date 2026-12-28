@@ -16,17 +16,24 @@ object Repo {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val last = MutableStateFlow<Location?>(null)
     val tracking = MutableStateFlow(false)
+    val gpsMs = MutableStateFlow(3000L)
     val events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     private val lock = Mutex()
     private var prev: Location? = null
 
     fun init(ctx: Context) {
         if (::db.isInitialized) return
+        gpsMs.value = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE).getLong("gps_ms", 3000L)
         db = Room.databaseBuilder(ctx.applicationContext, AppDb::class.java, "walker2.db").build()
         scope.launch { db.dao().initProfile(Profile()) }
     }
 
     fun reset() { prev = null }
+
+    fun setGpsInterval(ctx: Context, ms: Long) {
+        ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putLong("gps_ms", ms).apply()
+        gpsMs.value = ms
+    }
 
     suspend fun onLocation(l: Location) = lock.withLock {
         if (l.accuracy > Game.MAX_ACCURACY_M) return
@@ -39,7 +46,7 @@ object Repo {
             val dt = (l.time - p.time) / 1000.0
             val dist = p.distanceTo(l)
             if (dt > 0 && dist / dt > Game.MAX_SPEED_MS) return
-            if (dist <= 300) cells = Grid.line(Grid.cellOf(p.latitude, p.longitude), cells.first())
+            if (dist <= 600) cells = Grid.line(Grid.cellOf(p.latitude, p.longitude), cells.first())
         }
         var fresh = 0
         for (c in cells) if (dao.addCell(VisitedCell(c.x, c.y, System.currentTimeMillis())) != -1L) fresh++

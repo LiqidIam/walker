@@ -1,37 +1,86 @@
 package com.example.walker
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-fun VersionLabel(name: String, modifier: Modifier, onClick: () -> Unit) {
+fun VersionLabel(name: String, onClick: () -> Unit) {
+    val panel = MaterialTheme.colorScheme.surfaceContainerHighest
     Text(
-        "v$name", fontSize = 11.sp, color = Color(0xFF424242),
-        modifier = modifier.background(Color(0xB3FFFFFF)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 2.dp)
+        "v$name", fontSize = 12.sp, color = Color(0xFF212121),
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(panel.copy(alpha = 0.55f))
+            .border(BorderStroke(1.5.dp, Color(0xFF424242).copy(alpha = 0.7f)), CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
     )
 }
 
+fun gpsText(ms: Long) = when (ms) {
+    3000L -> "макс. точность (3 с)"
+    10000L -> "10 с"
+    30000L -> "30 с"
+    60000L -> "1 мин"
+    else -> "${ms / 1000} с"
+}
+
 @Composable
-fun MenuDialog(onDismiss: () -> Unit, onExport: () -> Unit, onImport: () -> Unit, onCheck: () -> Unit, onNews: () -> Unit) {
+fun MenuDialog(
+    onDismiss: () -> Unit, onExport: () -> Unit, onImport: () -> Unit,
+    onCheck: () -> Unit, onNews: () -> Unit, gpsLabel: String, onGps: () -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
         title = { Text("Меню") },
         text = {
             Column {
+                TextButton(onClick = onGps) { Text("Частота GPS: $gpsLabel") }
                 TextButton(onClick = onExport) { Text("Экспорт прогресса") }
                 TextButton(onClick = onImport) { Text("Импорт прогресса") }
                 TextButton(onClick = onCheck) { Text("Проверить обновления") }
                 TextButton(onClick = onNews) { Text("Что нового") }
+            }
+        }
+    )
+}
+
+@Composable
+fun GpsDialog(current: Long, onPick: (Long) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        title = { Text("Частота GPS") },
+        text = {
+            Column {
+                listOf(3000L, 10000L, 30000L, 60000L).forEach { ms ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onPick(ms) }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = current == ms, onClick = null)
+                        Text(gpsText(ms), modifier = Modifier.padding(start = 12.dp))
+                    }
+                }
+                Text(
+                    "Чем реже опрос, тем меньше расход батареи, но участок между точками считается прямой линией. Применяется сразу.",
+                    style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp)
+                )
             }
         }
     )

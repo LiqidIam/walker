@@ -87,20 +87,26 @@ class MainActivity : ComponentActivity() {
                 val upd by Updater.available.collectAsState()
                 val prog by Updater.progress.collectAsState()
                 val tracking by Repo.tracking.collectAsState()
+                val gpsMs by Repo.gpsMs.collectAsState()
+                var gps by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) { Repo.events.collect { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() } }
                 LaunchedEffect(Unit) { Updater.check(ctx, false) }
                 Box(Modifier.fillMaxSize()) {
                     WalkMap(Modifier.fillMaxSize())
                     Hud(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(8.dp)) { menu = true }
-                    VersionLabel(
-                        Updater.currentName(ctx),
-                        Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 8.dp, bottom = 56.dp)
-                    ) { news = true }
-                    Button(
-                        onClick = { if (tracking) stopService(Intent(this@MainActivity, TrackingService::class.java)) else start() },
-                        modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp),
-                        border = BorderStroke(2.dp, Color(0xFF1B5E20))
-                    ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку") }
+                    Row(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 24.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            VersionLabel(Updater.currentName(ctx)) { news = true }
+                        }
+                        Button(
+                            onClick = { if (tracking) stopService(Intent(this@MainActivity, TrackingService::class.java)) else start() },
+                            border = BorderStroke(2.dp, Color(0xFF1B5E20))
+                        ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку") }
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
                 if (menu) MenuDialog(
                     onDismiss = { menu = false },
@@ -114,8 +120,11 @@ class MainActivity : ComponentActivity() {
                             if (msg != null) toast(msg)
                         }
                     },
-                    onNews = { menu = false; news = true }
+                    onNews = { menu = false; news = true },
+                    gpsLabel = gpsText(gpsMs),
+                    onGps = { menu = false; gps = true }
                 )
+                if (gps) GpsDialog(gpsMs, onPick = { Repo.setGpsInterval(ctx, it) }, onDismiss = { gps = false })
                 if (news) {
                     val text = remember { ctx.assets.open("changelog.txt").bufferedReader().use { it.readText() } }
                     NewsDialog(Updater.currentName(ctx), text) { news = false }
@@ -150,7 +159,11 @@ fun Hud(modifier: Modifier, onMenu: () -> Unit) {
     val xp = profile?.xp ?: 0
     val lvl = Game.level(xp)
     val from = Game.xpAt(lvl); val to = Game.xpAt(lvl + 1)
-    Card(modifier.fillMaxWidth(), border = BorderStroke(1.5.dp, Color(0xFF424242))) {
+    Card(
+        modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+        border = BorderStroke(1.5.dp, Color(0xFF424242))
+    ) {
         Row(Modifier.padding(12.dp)) {
             Column(Modifier.weight(1f)) {
                 Text("Уровень $lvl  ·  монеты: ${profile?.coins ?: 0}  ·  клеток: $cells")
