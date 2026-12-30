@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.net.Uri
+import androidx.compose.ui.text.style.TextOverflow
 import android.os.Bundle
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.unit.sp
@@ -94,18 +95,14 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize()) {
                     WalkMap(Modifier.fillMaxSize())
                     Hud(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(8.dp)) { menu = true }
-                    Row(
+                    BottomBar(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 24.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        left = { VersionLabel(Updater.currentName(ctx)) { news = true } }
                     ) {
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            VersionLabel(Updater.currentName(ctx)) { news = true }
-                        }
                         Button(
                             onClick = { if (tracking) stopService(Intent(this@MainActivity, TrackingService::class.java)) else start() },
                             border = BorderStroke(2.dp, Color(0xFF1B5E20))
-                        ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку") }
-                        Spacer(Modifier.weight(1f))
+                        ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                 }
                 if (menu) MenuDialog(

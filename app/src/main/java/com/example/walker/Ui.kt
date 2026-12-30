@@ -14,6 +14,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -21,7 +23,7 @@ import androidx.compose.ui.unit.sp
 fun VersionLabel(name: String, onClick: () -> Unit) {
     val panel = MaterialTheme.colorScheme.surfaceContainerHighest
     Text(
-        "v$name", fontSize = 12.sp, color = Color(0xFF212121),
+        "v$name", fontSize = 12.sp, color = Color(0xFF212121), maxLines = 1, softWrap = false,
         modifier = Modifier
             .clip(CircleShape)
             .background(panel.copy(alpha = 0.55f))
@@ -123,4 +125,28 @@ fun ImportDialog(onMerge: () -> Unit, onReplace: () -> Unit, onDismiss: () -> Un
         title = { Text("Импорт прогресса") },
         text = { Text("Объединить: клетки и сундуки добавятся к текущим, очки и монеты — большее значение. Заменить: текущий прогресс будет полностью удалён.") }
     )
+}
+
+/** Слева — плашка, по центру — кнопка. Если не помещаются в один ряд (узкий экран, крупный шрифт) — плашка встаёт над кнопкой. */
+@Composable
+fun BottomBar(modifier: Modifier, left: @Composable () -> Unit, center: @Composable () -> Unit) {
+    Layout(content = { Box { left() }; Box { center() } }, modifier = modifier) { ms, c ->
+        val w = c.maxWidth
+        val gap = 8.dp.roundToPx()
+        val pill = ms[0].measure(Constraints(maxWidth = w))
+        val btn = ms[1].measure(Constraints(maxWidth = w))
+        if (pill.width + gap + btn.width > w) {
+            layout(w, pill.height + gap + btn.height) {
+                pill.placeRelative(0, 0)
+                btn.placeRelative((w - btn.width) / 2, pill.height + gap)
+            }
+        } else {
+            val h = maxOf(pill.height, btn.height)
+            val x = ((w - btn.width) / 2).coerceAtLeast(pill.width + gap).coerceAtMost(w - btn.width)
+            layout(w, h) {
+                pill.placeRelative(0, (h - pill.height) / 2)
+                btn.placeRelative(x, (h - btn.height) / 2)
+            }
+        }
+    }
 }
