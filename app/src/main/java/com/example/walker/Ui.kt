@@ -1,8 +1,6 @@
 package com.example.walker
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -12,9 +10,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -23,11 +24,10 @@ import androidx.compose.ui.unit.sp
 fun VersionLabel(name: String, onClick: () -> Unit) {
     val panel = MaterialTheme.colorScheme.surfaceContainerHighest
     Text(
-        "v$name", fontSize = 12.sp, color = Color(0xFF212121), maxLines = 1, softWrap = false,
+        "v$name", fontSize = 12.sp, color = Color(0xFF424242).copy(alpha = 0.8f), maxLines = 1, softWrap = false,
         modifier = Modifier
             .clip(CircleShape)
-            .background(panel.copy(alpha = 0.55f))
-            .border(BorderStroke(1.5.dp, Color(0xFF424242).copy(alpha = 0.7f)), CircleShape)
+            .background(panel.copy(alpha = 0.35f))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp)
     )
@@ -42,21 +42,76 @@ fun gpsText(ms: Long) = when (ms) {
 }
 
 @Composable
-fun MenuDialog(
-    onDismiss: () -> Unit, onExport: () -> Unit, onImport: () -> Unit,
-    onCheck: () -> Unit, onNews: () -> Unit, gpsLabel: String, onGps: () -> Unit
+private fun DialogColumn(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), content = content)
+}
+
+@Composable
+private fun DialogTitle(text: String) = Text(text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+
+@Composable
+private fun MenuItem(text: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Text(text, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, hint: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f).clickable(enabled = enabled) { onChange(!checked) }.padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title)
+            Text(hint, style = MaterialTheme.typography.labelSmall)
+        }
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+    }
+}
+
+@Composable
+fun MenuDialog(onDismiss: () -> Unit, onSettings: () -> Unit, onExport: () -> Unit, onImport: () -> Unit, onCheck: () -> Unit, onNews: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        title = { DialogTitle("Меню") },
+        text = {
+            DialogColumn {
+                MenuItem("Настройки", onSettings)
+                MenuItem("Экспорт прогресса", onExport)
+                MenuItem("Импорт прогресса", onImport)
+                MenuItem("Проверить обновления", onCheck)
+                MenuItem("Что нового", onNews)
+            }
+        }
+    )
+}
+
+@Composable
+fun SettingsDialog(
+    gpsLabel: String, onGps: () -> Unit,
+    show: Boolean, onShow: (Boolean) -> Unit,
+    pin: Boolean, onPin: (Boolean) -> Unit,
+    onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
-        title = { Text("Меню") },
+        title = { DialogTitle("Настройки") },
         text = {
-            Column {
-                TextButton(onClick = onGps) { Text("Частота GPS: $gpsLabel") }
-                TextButton(onClick = onExport) { Text("Экспорт прогресса") }
-                TextButton(onClick = onImport) { Text("Импорт прогресса") }
-                TextButton(onClick = onCheck) { Text("Проверить обновления") }
-                TextButton(onClick = onNews) { Text("Что нового") }
+            DialogColumn {
+                MenuItem("Частота GPS: $gpsLabel", onGps)
+                SwitchRow(
+                    "Показывать уведомления",
+                    "Выкл: компактное уведомление без значка в строке состояния (Android требует уведомление, пока идёт запись GPS)",
+                    show, true, onShow
+                )
+                SwitchRow(
+                    "Зафиксировать уведомление во время прогулки",
+                    "Если смахнуть уведомление, оно вернётся через 1–2 секунды",
+                    pin, show, onPin
+                )
             }
         }
     )
@@ -67,9 +122,9 @@ fun GpsDialog(current: Long, onPick: (Long) -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
-        title = { Text("Частота GPS") },
+        title = { DialogTitle("Частота GPS") },
         text = {
-            Column {
+            DialogColumn {
                 listOf(3000L, 10000L, 30000L, 60000L).forEach { ms ->
                     Row(
                         Modifier.fillMaxWidth().clickable { onPick(ms) }.padding(vertical = 8.dp),
@@ -93,8 +148,8 @@ fun NewsDialog(version: String, text: String, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
-        title = { Text("Что нового (сейчас v$version)") },
-        text = { Text(text, modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) }
+        title = { DialogTitle("Что нового (сейчас v$version)") },
+        text = { DialogColumn { Text(text) } }
     )
 }
 
@@ -104,10 +159,10 @@ fun UpdateDialog(info: UpdateInfo, progress: Float?, onInstall: () -> Unit, onDi
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onInstall, enabled = progress == null) { Text("Обновить") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Позже") } },
-        title = { Text("Доступна версия ${info.tag}") },
+        title = { DialogTitle("Доступна версия ${info.tag}") },
         text = {
-            Column {
-                Text(info.notes.ifBlank { "Описание отсутствует" }, modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()))
+            DialogColumn {
+                Text(info.notes.ifBlank { "Описание отсутствует" })
                 if (progress != null) {
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp), trackColor = Color(0xFF9E9E9E))
                 }
@@ -122,8 +177,8 @@ fun ImportDialog(onMerge: () -> Unit, onReplace: () -> Unit, onDismiss: () -> Un
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onMerge) { Text("Объединить") } },
         dismissButton = { TextButton(onClick = onReplace) { Text("Заменить") } },
-        title = { Text("Импорт прогресса") },
-        text = { Text("Объединить: клетки и сундуки добавятся к текущим, очки и монеты — большее значение. Заменить: текущий прогресс будет полностью удалён.") }
+        title = { DialogTitle("Импорт прогресса") },
+        text = { DialogColumn { Text("Объединить: клетки и сундуки добавятся к текущим, очки и монеты — большее значение. Заменить: текущий прогресс будет полностью удалён.") } }
     )
 }
 

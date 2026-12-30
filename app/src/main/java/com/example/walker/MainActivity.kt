@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.net.Uri
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import android.os.Bundle
 import androidx.compose.foundation.clickable
@@ -90,6 +92,9 @@ class MainActivity : ComponentActivity() {
                 val tracking by Repo.tracking.collectAsState()
                 val gpsMs by Repo.gpsMs.collectAsState()
                 var gps by remember { mutableStateOf(false) }
+                var settings by remember { mutableStateOf(false) }
+                val showN by Repo.showNotif.collectAsState()
+                val pinN by Repo.pinNotif.collectAsState()
                 LaunchedEffect(Unit) { Repo.events.collect { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() } }
                 LaunchedEffect(Unit) { Updater.check(ctx, false) }
                 Box(Modifier.fillMaxSize()) {
@@ -102,7 +107,7 @@ class MainActivity : ComponentActivity() {
                         Button(
                             onClick = { if (tracking) stopService(Intent(this@MainActivity, TrackingService::class.java)) else start() },
                             border = BorderStroke(2.dp, Color(0xFF1B5E20))
-                        ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку", maxLines = 2, textAlign = TextAlign.Center) }
                     }
                 }
                 if (menu) MenuDialog(
@@ -118,8 +123,13 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onNews = { menu = false; news = true },
-                    gpsLabel = gpsText(gpsMs),
-                    onGps = { menu = false; gps = true }
+                    onSettings = { menu = false; settings = true }
+                )
+                if (settings) SettingsDialog(
+                    gpsLabel = gpsText(gpsMs), onGps = { gps = true },
+                    show = showN, onShow = { Repo.setShowNotif(ctx, it) },
+                    pin = pinN, onPin = { Repo.setPinNotif(ctx, it) },
+                    onDismiss = { settings = false }
                 )
                 if (gps) GpsDialog(gpsMs, onPick = { Repo.setGpsInterval(ctx, it) }, onDismiss = { gps = false })
                 if (news) {
@@ -161,13 +171,16 @@ fun Hud(modifier: Modifier, onMenu: () -> Unit) {
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
         border = BorderStroke(1.5.dp, Color(0xFF424242))
     ) {
-        Row(Modifier.padding(12.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text("Уровень $lvl  ·  монеты: ${profile?.coins ?: 0}  ·  клеток: $cells")
+        Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f).padding(top = 4.dp)) {
+                Text("Уровень $lvl", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Монеты: ${profile?.coins ?: 0}  ·  клеток: $cells", maxLines = 2, overflow = TextOverflow.Ellipsis)
                 LinearProgressIndicator(progress = { ((xp - from).toFloat() / (to - from)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), trackColor = Color(0xFF9E9E9E))
-                Text("XP $xp / $to", style = MaterialTheme.typography.labelSmall)
+                Text("XP $xp / $to", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text("⋮", fontSize = 24.sp, modifier = Modifier.clickable(onClick = onMenu).padding(start = 12.dp, end = 4.dp))
+            Box(Modifier.size(48.dp).clickable(onClick = onMenu), contentAlignment = Alignment.Center) {
+                Text("⋮", fontSize = 24.sp)
+            }
         }
     }
 }

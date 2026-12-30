@@ -9,7 +9,7 @@ android {
     namespace = "com.example.walker"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.example.walker"
+        applicationId = "io.github.liqidiam.walker"
         minSdk = 26
         targetSdk = 35
         versionCode = (project.property("versionCode") as String).toInt()

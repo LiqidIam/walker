@@ -17,18 +17,33 @@ object Repo {
     val last = MutableStateFlow<Location?>(null)
     val tracking = MutableStateFlow(false)
     val gpsMs = MutableStateFlow(3000L)
+    val showNotif = MutableStateFlow(true)
+    val pinNotif = MutableStateFlow(true)
     val events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     private val lock = Mutex()
     private var prev: Location? = null
 
     fun init(ctx: Context) {
         if (::db.isInitialized) return
-        gpsMs.value = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE).getLong("gps_ms", 3000L)
+        val sp = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        gpsMs.value = sp.getLong("gps_ms", 3000L)
+        showNotif.value = sp.getBoolean("show_notif", true)
+        pinNotif.value = sp.getBoolean("pin_notif", true)
         db = Room.databaseBuilder(ctx.applicationContext, AppDb::class.java, "walker2.db").build()
         scope.launch { db.dao().initProfile(Profile()) }
     }
 
     fun reset() { prev = null }
+
+    fun setShowNotif(ctx: Context, v: Boolean) {
+        ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putBoolean("show_notif", v).apply()
+        showNotif.value = v
+    }
+
+    fun setPinNotif(ctx: Context, v: Boolean) {
+        ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putBoolean("pin_notif", v).apply()
+        pinNotif.value = v
+    }
 
     fun setGpsInterval(ctx: Context, ms: Long) {
         ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putLong("gps_ms", ms).apply()
