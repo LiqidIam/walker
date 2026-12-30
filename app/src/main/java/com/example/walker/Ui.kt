@@ -1,6 +1,9 @@
 package com.example.walker
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -12,6 +15,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontFamily
@@ -263,5 +270,47 @@ fun BottomBar(modifier: Modifier, left: @Composable () -> Unit, center: @Composa
                 btn.placeRelative(x, (h - btn.height) / 2)
             }
         }
+    }
+}
+
+/** Круглая кнопка карты в общем стиле: серая подложка, тёмная обводка, фиолетовый акцент. */
+@Composable
+fun MapButton(onClick: () -> Unit, selected: Boolean = false, accent: Boolean = false, content: @Composable BoxScope.() -> Unit) {
+    val panel = MaterialTheme.colorScheme.surfaceContainerHighest
+    val primary = MaterialTheme.colorScheme.primary
+    Box(
+        Modifier.size(44.dp).clip(CircleShape)
+            .background(if (selected) primary else panel.copy(alpha = 0.92f))
+            .border(BorderStroke(1.5.dp, if (accent) primary else Color(0xFF424242)), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+        content = content
+    )
+}
+
+@Composable
+fun LocationIcon(color: Color) {
+    Canvas(Modifier.size(24.dp)) {
+        val c = center
+        val r = size.minDimension / 2
+        val sw = 2.dp.toPx()
+        drawCircle(color, radius = r * 0.55f, style = Stroke(width = sw))
+        drawCircle(color, radius = r * 0.22f)
+        drawLine(color, Offset(c.x, 0f), Offset(c.x, r * 0.3f), sw)
+        drawLine(color, Offset(c.x, size.height), Offset(c.x, size.height - r * 0.3f), sw)
+        drawLine(color, Offset(0f, c.y), Offset(r * 0.3f, c.y), sw)
+        drawLine(color, Offset(size.width, c.y), Offset(size.width - r * 0.3f, c.y), sw)
+    }
+}
+
+@Composable
+fun CompassIcon(bearing: Float) {
+    Canvas(Modifier.size(26.dp).rotate(-bearing)) {
+        val c = center
+        val w = size.width * 0.22f
+        val north = Path().apply { moveTo(c.x, 0f); lineTo(c.x + w, c.y); lineTo(c.x - w, c.y); close() }
+        val south = Path().apply { moveTo(c.x, size.height); lineTo(c.x + w, c.y); lineTo(c.x - w, c.y); close() }
+        drawPath(south, Color(0xFF757575))
+        drawPath(north, Color(0xFFD32F2F))
     }
 }

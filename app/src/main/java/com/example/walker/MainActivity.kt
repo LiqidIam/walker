@@ -4,6 +4,11 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.net.Uri
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import org.maplibre.android.style.layers.SymbolLayer
+import kotlin.math.abs
+import kotlin.math.hypot
 import android.provider.Settings
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -91,6 +96,20 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 val ctx = LocalContext.current
+                val controller = remember { MapController() }
+                val follow by controller.follow.collectAsState()
+                val bearing by controller.bearing.collectAsState()
+                LaunchedEffect(Unit) {
+                    combine(controller.follow, Repo.tracking) { f, t -> f != Follow.OFF && !t }
+                        .distinctUntilChanged()
+                        .collect { need -> if (need) controller.startPreview(ctx) else controller.stopPreview() }
+                }
+                DisposableEffect(Unit) {
+                    val host = ctx as ComponentActivity
+                    val ob = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) controller.follow.value = Follow.OFF }
+                    host.lifecycle.addObserver(ob)
+                    onDispose { host.lifecycle.removeObserver(ob) }
+                }
                 var menu by remember { mutableStateOf(false) }
                 var news by remember { mutableStateOf(false) }
                 var hideUpdate by remember { mutableStateOf(false) }
@@ -117,7 +136,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) { Repo.events.collect { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() } }
                 LaunchedEffect(Unit) { Updater.check(ctx, false) }
                 Box(Modifier.fillMaxSize()) {
-                    WalkMap(Modifier.fillMaxSize())
+                    WalkMap(Modifier.fillMaxSize(), controller)
                     Hud(
                         modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(8.dp),
                         warnings = problems, onWarn = { status = true }, onMenu = { menu = true }
@@ -136,6 +155,29 @@ class MainActivity : ComponentActivity() {
                             },
                             border = BorderStroke(2.dp, Color(0xFF1B5E20))
                         ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку", maxLines = 2, textAlign = TextAlign.Center) }
+                    }
+                    Column(
+                        Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 12.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        MapButton(onClick = { controller.zoomIn() }) { Text("+", fontSize = 22.sp, color = Color(0xFF212121)) }
+                        MapButton(onClick = { controller.zoomOut() }) { Text("−", fontSize = 22.sp, color = Color(0xFF212121)) }
+                        Spacer(Modifier.height(8.dp))
+                        MapButton(
+                            onClick = { onLocationClick(controller) },
+                            selected = follow == Follow.FOLLOW,
+                            accent = follow == Follow.CENTERED
+                        ) {
+                            LocationIcon(
+                                when (follow) {
+                                    Follow.FOLLOW -> Color.White
+                                    Follow.CENTERED -> MaterialTheme.colorScheme.primary
+                                    Follow.OFF -> Color(0xFF212121)
+                                }
+                            )
+                        }
+                        MapButton(onClick = { controller.resetNorth() }) { CompassIcon(bearing) }
                     }
                 }
                 if (menu) MenuDialog(
@@ -199,6 +241,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun hasLocationPermission() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** 1-е нажатие: центр, 2-е: следовать, 3-е: выключить. */
+    private fun onLocationClick(c: MapController) {
+        when (c.follow.value) {
+            Follow.OFF -> {
+                if (!hasLocationPermission()) { toast("Нет доступа к геолокации. Загляните в «Состояние системы» в меню"); return }
+                c.follow.value = Follow.CENTERED
+                val l = Repo.last.value ?: c.preview.value
+                if (l != null) c.centerFirst(l) else { c.pendingCenter = true; toast("Определяем местоположение…") }
+            }
+            Follow.CENTERED -> {
+                c.follow.value = Follow.FOLLOW
+                (Repo.last.value ?: c.preview.value)?.let { c.centerOn(it) }
+            }
+            Follow.FOLLOW -> c.follow.value = Follow.OFF
+        }
+    }
+
     private fun start() {
         val p = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         if (Build.VERSION.SDK_INT >= 33) p.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -242,7 +305,7 @@ fun Hud(modifier: Modifier, warnings: Int, onWarn: () -> Unit, onMenu: () -> Uni
 private fun emptyFc() = FeatureCollection.fromFeatures(emptyList<Feature>())
 
 @Composable
-fun WalkMap(modifier: Modifier) {
+fun WalkMap(modifier: Modifier, controller: MapController) {
     val ctx = LocalContext.current
     val mapView = remember { MapLibre.getInstance(ctx); MapView(ctx).apply { onCreate(null) } }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -268,24 +331,40 @@ fun WalkMap(modifier: Modifier) {
         mapView.getMapAsync { m ->
             m.cameraPosition = org.maplibre.android.camera.CameraPosition.Builder().target(LatLng(56.3269, 44.0059)).zoom(15.0).build()
             m.setMinZoomPreference(MIN_ZOOM)
-            val d = ctx.resources.displayMetrics.density
-            m.uiSettings.compassGravity = Gravity.BOTTOM or Gravity.END
-            m.uiSettings.setCompassMargins(0, 0, (12 * d).toInt(), (120 * d).toInt())
+            m.uiSettings.isCompassEnabled = false
             m.setStyle(STYLE_URL) { style ->
-                style.addSource(GeoJsonSource("cells", emptyFc()))
+                Lod.install(style)
+                style.addImage("chest", ChestIcon.bitmap())
                 style.addSource(GeoJsonSource("chests", emptyFc()))
                 style.addSource(GeoJsonSource("me", emptyFc()))
-                style.addLayer(FillLayer("cells-fill", "cells").withProperties(fillColor("#2ecc71"), fillOpacity(0.45f)))
-                style.addLayer(LineLayer("cells-line", "cells").withProperties(
-                    lineColor("#145a32"),
-                    lineWidth(Expression.interpolate(Expression.linear(), Expression.zoom(),
-                        Expression.stop(11, 0.6f), Expression.stop(15, 1.2f), Expression.stop(19, 2.2f)))))
-                style.addLayer(CircleLayer("chests-c", "chests").withProperties(
-                    circleRadius(Expression.interpolate(Expression.linear(), Expression.zoom(),
-                        Expression.stop(11, 3.5f), Expression.stop(14, 6f), Expression.stop(17, 11f), Expression.stop(19, 16f))),
-                    circleColor("#f1c40f"), circleStrokeColor("#7d6608"), circleStrokeWidth(2f)))
+                style.addLayer(SymbolLayer("chests-s", "chests").withProperties(
+                    iconImage("chest"),
+                    iconSize(Expression.interpolate(Expression.linear(), Expression.zoom(),
+                        Expression.stop(10.5, 0.2f), Expression.stop(14, 0.3f), Expression.stop(17, 0.42f), Expression.stop(19, 0.56f))),
+                    iconOpacity(Expression.interpolate(Expression.linear(), Expression.zoom(),
+                        Expression.stop(10.5, 0f), Expression.stop(11.5, 1f))),
+                    iconAllowOverlap(true), iconIgnorePlacement(true)))
                 style.addLayer(CircleLayer("me-c", "me").withProperties(circleRadius(8f), circleColor("#2980b9"), circleStrokeColor("#ffffff"), circleStrokeWidth(3f)))
-                m.addOnCameraIdleListener { idle.update { it + 1 } }
+
+                var gestureStart: LatLng? = null
+                m.addOnCameraMoveStartedListener { reason ->
+                    if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) gestureStart = m.cameraPosition.target
+                }
+                m.addOnCameraMoveListener { controller.bearing.value = m.cameraPosition.bearing.toFloat() }
+                m.addOnCameraIdleListener {
+                    idle.update { it + 1 }
+                    val gs = gestureStart
+                    if (gs != null) {
+                        gestureStart = null
+                        if (controller.follow.value != Follow.OFF) {
+                            val pt = m.projection.toScreenLocation(gs)
+                            val dx = (pt.x - mapView.width / 2f).toDouble()
+                            val dy = (pt.y - mapView.height / 2f).toDouble()
+                            if (hypot(dx, dy) > 24.0) controller.follow.value = Follow.OFF
+                        }
+                    }
+                }
+                controller.map = m
                 map = m
             }
         }
@@ -298,43 +377,50 @@ fun WalkMap(modifier: Modifier) {
         }
         LaunchedEffect(m) {
             var first = true
-            Repo.last.filterNotNull().collect { l ->
+            merge(Repo.last.filterNotNull(), controller.preview.filterNotNull()).collect { l ->
                 m.style?.getSourceAs<GeoJsonSource>("me")?.setGeoJson(Point.fromLngLat(l.longitude, l.latitude))
-                if (first) { first = false; m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(l.latitude, l.longitude), 16.0)) }
+                if (controller.pendingCenter) {
+                    controller.pendingCenter = false
+                    first = false
+                    controller.centerFirst(l)
+                } else if (first) {
+                    first = false
+                    controller.centerFirst(l)
+                } else if (controller.follow.value == Follow.FOLLOW) {
+                    controller.centerOn(l)
+                }
             }
         }
     }
     AndroidView(factory = { mapView }, modifier = modifier)
 }
 
-const val MIN_ZOOM = 10.8
-
 private suspend fun refresh(m: MapLibreMap) {
     val style = m.style ?: return
-    val cellsSrc = style.getSourceAs<GeoJsonSource>("cells") ?: return
-    val chestSrc = style.getSourceAs<GeoJsonSource>("chests") ?: return
+    val z = m.cameraPosition.zoom
     val b = m.projection.visibleRegion.latLngBounds
-    val a = Grid.cellOf(b.latitudeNorth, b.longitudeWest)
-    val c = Grid.cellOf(b.latitudeSouth, b.longitudeEast)
-    val lat = (b.latitudeNorth + b.latitudeSouth) / 2
-    val cellPx = Grid.cellMeters(lat) / m.projection.getMetersPerPixelAtLatitude(lat)
-    var f = 1
-    while (cellPx * f < 4.0 && f < 4096) f *= 2
-    val blocks = Repo.dao.blocksIn(f, a.x, c.x, a.y, c.y)
-    val done = Repo.dao.collectedIds().toSet()
-    val chunks = ((c.x - a.x) / Game.CHUNK + 2).toLong() * ((c.y - a.y) / Game.CHUNK + 2)
-    val (cf, kf) = withContext(Dispatchers.Default) {
-        val cf = blocks.map {
-            val w = Grid.lon(it.gx * f); val e = Grid.lon((it.gx + 1) * f)
-            val n = Grid.lat(it.gy * f); val s = Grid.lat((it.gy + 1) * f)
-            Feature.fromGeometry(Polygon.fromLngLats(listOf(listOf(
-                Point.fromLngLat(w, n), Point.fromLngLat(e, n), Point.fromLngLat(e, s), Point.fromLngLat(w, s), Point.fromLngLat(w, n)))))
-        }
-        val kf = if (chunks > 6000) emptyList() else
+    val p = Grid.cellOf(b.latitudeNorth, b.longitudeWest)
+    val q = Grid.cellOf(b.latitudeSouth, b.longitudeEast)
+    val a = Cell(minOf(p.x, q.x), minOf(p.y, q.y))
+    val c = Cell(maxOf(p.x, q.x), maxOf(p.y, q.y))
+
+    for (lv in Lod.levels) {
+        val src = style.getSourceAs<GeoJsonSource>(lv.id) ?: continue
+        if (z < lv.minZoom || z > lv.maxZoom) { src.setGeoJson(emptyFc()); continue }
+        val f = lv.size
+        val blocks = Repo.dao.blocksIn(f, (a.x / f) * f, (c.x / f) * f + f - 1, (a.y / f) * f, (c.y / f) * f + f - 1)
+        val feats = withContext(Dispatchers.Default) { blocks.map { Lod.feature(it, f) } }
+        src.setGeoJson(FeatureCollection.fromFeatures(feats))
+    }
+
+    val chestSrc = style.getSourceAs<GeoJsonSource>("chests") ?: return
+    val chunks = (abs(c.x - a.x) / Game.CHUNK + 2).toLong() * (abs(c.y - a.y) / Game.CHUNK + 2)
+    val kf = if (z < 10.5 || chunks > 6000) emptyList<Feature>() else {
+        val done = Repo.dao.collectedIds().toSet()
+        withContext(Dispatchers.Default) {
             Chests.inCells(a, c, LocalDate.now().toEpochDay()).filter { it.id !in done }
                 .map { Feature.fromGeometry(Point.fromLngLat(it.lon, it.lat)) }
-        cf to kf
+        }
     }
-    cellsSrc.setGeoJson(FeatureCollection.fromFeatures(cf))
     chestSrc.setGeoJson(FeatureCollection.fromFeatures(kf))
 }
