@@ -26,11 +26,19 @@ class TrackingService : Service() {
     override fun onCreate() {
         super.onCreate()
         Repo.init(this)
+        client = LocationServices.getFusedLocationProviderClient(this)
+        WalkState.onStart(this)
+        Diag.log("SVC", "старт, GPS ${Repo.gpsMs.value / 1000} с, уведомление: показ=${Repo.showNotif.value}, фиксация=${Repo.pinNotif.value}")
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_NORMAL, "Прогулка", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_QUIET, "Прогулка (компактно)", NotificationManager.IMPORTANCE_MIN))
-        postNotification()
-        client = LocationServices.getFusedLocationProviderClient(this)
+        try {
+            postNotification()
+        } catch (e: Exception) {
+            Diag.log("SVC", "не удалось запустить сервис: ${e.javaClass.simpleName}")
+            stopSelf()
+            return
+        }
         Repo.reset()
         Repo.tracking.value = true
         gpsJob = Repo.scope.launch { Repo.gpsMs.collect { restart(it) } }
@@ -43,6 +51,7 @@ class TrackingService : Service() {
                     lastShow = show
                     postNotification()
                 } else if (show && Repo.pinNotif.value && nm.activeNotifications.none { it.id == ID }) {
+                    Diag.log("NOTIF", "уведомление смахнули, возвращаем")
                     postNotification()
                 }
             }
@@ -74,7 +83,10 @@ class TrackingService : Service() {
         val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, ms)
             .setMinUpdateIntervalMillis(ms)
             .setMinUpdateDistanceMeters(5f).build()
-        try { client.requestLocationUpdates(req, cb, Looper.getMainLooper()) } catch (e: SecurityException) { stopSelf() }
+        try { client.requestLocationUpdates(req, cb, Looper.getMainLooper()) } catch (e: SecurityException) {
+            Diag.log("SVC", "нет разрешения на геолокацию")
+            stopSelf()
+        }
     }
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int) = START_STICKY
@@ -85,6 +97,8 @@ class TrackingService : Service() {
         notifJob?.cancel()
         client.removeLocationUpdates(cb)
         Repo.tracking.value = false
+        WalkState.onStop(this)
+        Diag.log("SVC", "стоп")
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java).cancel(ID)
         super.onDestroy()

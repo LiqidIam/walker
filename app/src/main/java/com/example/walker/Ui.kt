@@ -14,6 +14,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -71,7 +73,10 @@ private fun SwitchRow(title: String, hint: String, checked: Boolean, enabled: Bo
 }
 
 @Composable
-fun MenuDialog(onDismiss: () -> Unit, onSettings: () -> Unit, onExport: () -> Unit, onImport: () -> Unit, onCheck: () -> Unit, onNews: () -> Unit) {
+fun MenuDialog(
+    onDismiss: () -> Unit, onSettings: () -> Unit, statusLabel: String, onStatus: () -> Unit,
+    onExport: () -> Unit, onImport: () -> Unit, onCheck: () -> Unit, onNews: () -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
@@ -79,6 +84,7 @@ fun MenuDialog(onDismiss: () -> Unit, onSettings: () -> Unit, onExport: () -> Un
         text = {
             DialogColumn {
                 MenuItem("Настройки", onSettings)
+                MenuItem(statusLabel, onStatus)
                 MenuItem("Экспорт прогресса", onExport)
                 MenuItem("Импорт прогресса", onImport)
                 MenuItem("Проверить обновления", onCheck)
@@ -93,6 +99,7 @@ fun SettingsDialog(
     gpsLabel: String, onGps: () -> Unit,
     show: Boolean, onShow: (Boolean) -> Unit,
     pin: Boolean, onPin: (Boolean) -> Unit,
+    notifEnabled: Boolean, onOpenNotif: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -102,16 +109,69 @@ fun SettingsDialog(
         text = {
             DialogColumn {
                 MenuItem("Частота GPS: $gpsLabel", onGps)
+                if (!notifEnabled) {
+                    Text("⚠ Эта настройка требует включить уведомления в телефоне", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                    MenuItem("Открыть настройки уведомлений", onOpenNotif)
+                }
                 SwitchRow(
                     "Показывать уведомления",
                     "Выкл: компактное уведомление без значка в строке состояния (Android требует уведомление, пока идёт запись GPS)",
-                    show, true, onShow
+                    show, notifEnabled, onShow
                 )
                 SwitchRow(
                     "Зафиксировать уведомление во время прогулки",
                     "Если смахнуть уведомление, оно вернётся через 1–2 секунды",
-                    pin, show, onPin
+                    pin, notifEnabled && show, onPin
                 )
+            }
+        }
+    )
+}
+
+@Composable
+fun StatusDialog(
+    checks: List<Check>, onAction: (Check) -> Unit, onDismissIssue: () -> Unit,
+    onShowLog: () -> Unit, onExportLog: () -> Unit, onClearLog: () -> Unit, onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        title = { DialogTitle("Состояние системы") },
+        text = {
+            DialogColumn {
+                checks.forEach { c ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Text(if (c.ok) "✓" else "⚠", modifier = Modifier.width(28.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(c.title, fontWeight = FontWeight.Bold)
+                            Text(c.text, style = MaterialTheme.typography.bodySmall)
+                            if (!c.ok && c.intent != null && c.action != null) {
+                                TextButton(onClick = { onAction(c) }) { Text(c.action, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                            }
+                            if (c.dismissable) TextButton(onClick = onDismissIssue) { Text("Понятно") }
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("Диагностика GPS", fontWeight = FontWeight.Bold)
+                MenuItem("Показать журнал", onShowLog)
+                MenuItem("Экспортировать журнал", onExportLog)
+                MenuItem("Очистить журнал", onClearLog)
+            }
+        }
+    )
+}
+
+@Composable
+fun LogDialog(lines: List<String>, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        title = { DialogTitle("Журнал GPS (новые сверху)") },
+        text = {
+            DialogColumn {
+                if (lines.isEmpty()) Text("Журнал пуст")
+                else Text(lines.takeLast(150).reversed().joinToString("\n"), fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 13.sp)
             }
         }
     )

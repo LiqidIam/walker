@@ -3,6 +3,7 @@ package com.example.walker
 import android.content.Context
 import android.location.Location
 import android.os.Build
+import android.os.SystemClock
 import androidx.room.Room
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -12,6 +13,7 @@ import java.time.LocalDate
 
 object Repo {
     private lateinit var db: AppDb
+    private lateinit var app: Context
     val dao: WalkDao get() = db.dao()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val last = MutableStateFlow<Location?>(null)
@@ -22,37 +24,43 @@ object Repo {
     val events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     private val lock = Mutex()
     private var prev: Location? = null
+    private var lastArrival = 0L
+
+    private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     fun init(ctx: Context) {
         if (::db.isInitialized) return
-        val sp = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        app = ctx.applicationContext
+        db = Room.databaseBuilder(app, AppDb::class.java, "walker2.db").build()
+        scope.launch { db.dao().initProfile(Profile()) }
+        val sp = prefs(app)
         gpsMs.value = sp.getLong("gps_ms", 3000L)
         showNotif.value = sp.getBoolean("show_notif", true)
         pinNotif.value = sp.getBoolean("pin_notif", true)
-        db = Room.databaseBuilder(ctx.applicationContext, AppDb::class.java, "walker2.db").build()
-        scope.launch { db.dao().initProfile(Profile()) }
+        Diag.init(app)
     }
 
-    fun reset() { prev = null }
+    fun reset() { prev = null; lastArrival = 0L }
 
-    fun setShowNotif(ctx: Context, v: Boolean) {
-        ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putBoolean("show_notif", v).apply()
-        showNotif.value = v
-    }
-
-    fun setPinNotif(ctx: Context, v: Boolean) {
-        ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putBoolean("pin_notif", v).apply()
-        pinNotif.value = v
-    }
-
+    fun setShowNotif(ctx: Context, v: Boolean) { prefs(ctx).edit().putBoolean("show_notif", v).apply(); showNotif.value = v }
+    fun setPinNotif(ctx: Context, v: Boolean) { prefs(ctx).edit().putBoolean("pin_notif", v).apply(); pinNotif.value = v }
     fun setGpsInterval(ctx: Context, ms: Long) {
-        ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putLong("gps_ms", ms).apply()
+        prefs(ctx).edit().putLong("gps_ms", ms).apply()
         gpsMs.value = ms
+        Diag.log("SET", "частота GPS: ${ms / 1000} с")
     }
 
-    suspend fun onLocation(l: Location) = lock.withLock {
-        if (l.accuracy > Game.MAX_ACCURACY_M) return
-        if (Build.VERSION.SDK_INT >= 31 && l.isMock) return
+    suspend fun onLocation(l: Location) { lock.withLock { process(l) } }
+
+    private suspend fun process(l: Location) {
+        val t = SystemClock.elapsedRealtime()
+        if (lastArrival != 0L) {
+            val gap = t - lastArrival
+            if (gap > maxOf(5000L, gpsMs.value * 5 / 2)) Diag.log("GAP", "${gap / 1000} с без точек")
+        }
+        lastArrival = t
+        if (l.accuracy > Game.MAX_ACCURACY_M) { Diag.log("SKIP", "точность ${l.accuracy.toInt()} м"); return }
+        if (Build.VERSION.SDK_INT >= 31 && l.isMock) { Diag.log("SKIP", "mock-локация"); return }
         last.value = l
         val p = prev
         prev = l
@@ -60,7 +68,10 @@ object Repo {
         if (p != null) {
             val dt = (l.time - p.time) / 1000.0
             val dist = p.distanceTo(l)
-            if (dt > 0 && dist / dt > Game.MAX_SPEED_MS) return
+            if (dt > 0 && dist / dt > Game.MAX_SPEED_MS) {
+                Diag.log("SKIP", "скорость ${"%.1f".format(dist / dt)} м/с")
+                return
+            }
             if (dist <= 600) cells = Grid.line(Grid.cellOf(p.latitude, p.longitude), cells.first())
         }
         var fresh = 0
@@ -69,6 +80,8 @@ object Repo {
             dao.reward(fresh * Game.XP_PER_CELL, 0)
             events.tryEmit("+${fresh * Game.XP_PER_CELL} XP (новых клеток: $fresh)")
         }
+        Diag.log("FIX", "±${l.accuracy.toInt()} м, ${"%.1f".format(l.speed)} м/с, новых клеток: $fresh")
+        WalkState.onFix(app)
         val me = cells.last()
         val day = LocalDate.now().toEpochDay()
         val near = Chests.inCells(Cell(me.x - Game.CHUNK, me.y - Game.CHUNK), Cell(me.x + Game.CHUNK, me.y + Game.CHUNK), day)
@@ -78,6 +91,7 @@ object Repo {
             if (d[0] <= Game.CHEST_RADIUS_M && dao.addCollected(Collected(ch.id)) != -1L) {
                 dao.reward(ch.xp, ch.coins)
                 events.tryEmit("Сундук! +${ch.coins} монет, +${ch.xp} XP")
+                Diag.log("CHEST", "собран ${ch.id}")
             }
         }
     }

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.net.Uri
+import android.provider.Settings
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +68,11 @@ class MainActivity : ComponentActivity() {
             toast(try { Backup.exportTo(this@MainActivity, uri); "Прогресс сохранён" } catch (e: Exception) { "Не удалось сохранить прогресс" })
         }
     }
+    private val logExportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) Repo.scope.launch {
+            toast(try { Diag.exportTo(this@MainActivity, uri); "Журнал сохранён" } catch (e: Exception) { "Не удалось сохранить журнал" })
+        }
+    }
     private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingImport = uri
     }
@@ -81,6 +87,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Repo.init(this)
+        WalkState.checkOnLaunch(this, Repo.tracking.value)
         setContent {
             MaterialTheme {
                 val ctx = LocalContext.current
@@ -95,17 +102,38 @@ class MainActivity : ComponentActivity() {
                 var settings by remember { mutableStateOf(false) }
                 val showN by Repo.showNotif.collectAsState()
                 val pinN by Repo.pinNotif.collectAsState()
+                var status by remember { mutableStateOf(false) }
+                var logShow by remember { mutableStateOf(false) }
+                var checks by remember { mutableStateOf(emptyList<Check>()) }
+                val logLines by Diag.recent.collectAsState()
+                val problems = checks.count { !it.ok }
+                val act = ctx as ComponentActivity
+                DisposableEffect(Unit) {
+                    val o = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) checks = SystemCheck.run(ctx) }
+                    act.lifecycle.addObserver(o)
+                    onDispose { act.lifecycle.removeObserver(o) }
+                }
+                LaunchedEffect(showN) { checks = SystemCheck.run(ctx) }
                 LaunchedEffect(Unit) { Repo.events.collect { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() } }
                 LaunchedEffect(Unit) { Updater.check(ctx, false) }
                 Box(Modifier.fillMaxSize()) {
                     WalkMap(Modifier.fillMaxSize())
-                    Hud(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(8.dp)) { menu = true }
+                    Hud(
+                        modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(8.dp),
+                        warnings = problems, onWarn = { status = true }, onMenu = { menu = true }
+                    )
                     BottomBar(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 24.dp),
                         left = { VersionLabel(Updater.currentName(ctx)) { news = true } }
                     ) {
                         Button(
-                            onClick = { if (tracking) stopService(Intent(this@MainActivity, TrackingService::class.java)) else start() },
+                            onClick = {
+                                if (tracking) stopService(Intent(this@MainActivity, TrackingService::class.java))
+                                else {
+                                    if (problems > 0) toast("Есть замечания к настройкам телефона, см. «Состояние системы» в меню")
+                                    start()
+                                }
+                            },
                             border = BorderStroke(2.dp, Color(0xFF1B5E20))
                         ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку", maxLines = 2, textAlign = TextAlign.Center) }
                     }
@@ -123,14 +151,33 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onNews = { menu = false; news = true },
-                    onSettings = { menu = false; settings = true }
+                    onSettings = { menu = false; settings = true },
+                    statusLabel = if (problems > 0) "Состояние системы (⚠ $problems)" else "Состояние системы",
+                    onStatus = { menu = false; status = true }
                 )
                 if (settings) SettingsDialog(
                     gpsLabel = gpsText(gpsMs), onGps = { gps = true },
                     show = showN, onShow = { Repo.setShowNotif(ctx, it) },
                     pin = pinN, onPin = { Repo.setPinNotif(ctx, it) },
+                    notifEnabled = checks.none { it.title == "Уведомления" && !it.ok },
+                    onOpenNotif = {
+                        try { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }
+                        catch (e: Exception) { startActivity(SystemCheck.appDetails(ctx)) }
+                    },
                     onDismiss = { settings = false }
                 )
+                if (status) StatusDialog(
+                    checks = checks,
+                    onAction = { c ->
+                        try { startActivity(c.intent) } catch (e: Exception) { startActivity(SystemCheck.appDetails(ctx)) }
+                    },
+                    onDismissIssue = { WalkState.dismissInterrupted(ctx); checks = SystemCheck.run(ctx) },
+                    onShowLog = { status = false; logShow = true },
+                    onExportLog = { logExportLauncher.launch("walker-log.txt") },
+                    onClearLog = { Diag.clear() },
+                    onDismiss = { status = false }
+                )
+                if (logShow) LogDialog(logLines) { logShow = false }
                 if (gps) GpsDialog(gpsMs, onPick = { Repo.setGpsInterval(ctx, it) }, onDismiss = { gps = false })
                 if (news) {
                     val text = remember { ctx.assets.open("changelog.txt").bufferedReader().use { it.readText() } }
@@ -160,7 +207,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun Hud(modifier: Modifier, onMenu: () -> Unit) {
+fun Hud(modifier: Modifier, warnings: Int, onWarn: () -> Unit, onMenu: () -> Unit) {
     val profile by Repo.dao.profile().collectAsState(null)
     val cells by Repo.dao.count().collectAsState(0)
     val xp = profile?.xp ?: 0
@@ -177,6 +224,13 @@ fun Hud(modifier: Modifier, onMenu: () -> Unit) {
                 Text("Монеты: ${profile?.coins ?: 0}  ·  клеток: $cells", maxLines = 2, overflow = TextOverflow.Ellipsis)
                 LinearProgressIndicator(progress = { ((xp - from).toFloat() / (to - from)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), trackColor = Color(0xFF9E9E9E))
                 Text("XP $xp / $to", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (warnings > 0) {
+                    Text(
+                        "⚠ Проверьте настройки телефона ($warnings)", style = MaterialTheme.typography.labelMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 4.dp).clickable(onClick = onWarn)
+                    )
+                }
             }
             Box(Modifier.size(48.dp).clickable(onClick = onMenu), contentAlignment = Alignment.Center) {
                 Text("⋮", fontSize = 24.sp)
