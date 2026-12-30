@@ -22,6 +22,7 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.Layer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.sources.GeoJsonSource
@@ -38,13 +39,33 @@ const val MIN_ZOOM = 3.0
 
 enum class Follow { OFF, CENTERED, FOLLOW }
 
+/** Настройки укрупнения: размер чанка (клеток в стороне), размер сектора (чанков в стороне), пороги появления. */
+data class LodConfig(val k: Int = 4, val m: Int = 8, val chunkThr: Int = 2, val sectorThr: Int = 2) {
+    val chunkSize get() = k.coerceIn(2, 8)
+    val sectorChunks get() = m.coerceIn(2, 8)
+    val sectorSize get() = chunkSize * sectorChunks
+    val t1 get() = THR[chunkThr.coerceIn(0, 4)]
+    val t2 get() = THR[sectorThr.coerceIn(0, 4)]
+
+    companion object {
+        /** Множитель порога: больше — укрупнение начинается раньше (при более крупных клетках на экране). */
+        val THR = doubleArrayOf(0.6, 0.8, 1.0, 1.25, 1.6)
+        val THR_NAMES = listOf("Очень поздно", "Поздно", "Обычно", "Рано", "Очень рано")
+    }
+}
+
 /** Размер объекта в экранных точках (dp) -> зум, при котором он имеет такой размер. Не зависит от широты. */
 private fun zFor(size: Int, px: Double) = ln(px * Grid.N / (512.0 * size)) / ln(2.0)
 
 /** Таблица «размер единицы в dp -> значение» превращается в выражение, зависящее от зума. */
 private fun interp(size: Int, vararg pts: Pair<Double, Float>): Expression {
-    val stops = pts.map { zFor(size, it.first) to it.second }.sortedBy { it.first }
-        .map { Expression.stop(it.first, it.second) }.toTypedArray()
+    val sorted = pts.map { zFor(size, it.first) to it.second }.sortedBy { it.first }
+    var prev = Double.NEGATIVE_INFINITY
+    val stops = sorted.map { (z, v) ->
+        val zz = if (z <= prev) prev + 1e-4 else z
+        prev = zz
+        Expression.stop(zz, v)
+    }.toTypedArray()
     return Expression.interpolate(Expression.linear(), Expression.zoom(), *stops)
 }
 
@@ -54,18 +75,48 @@ class Level(val id: String, val size: Int, minU: Double, maxU: Double) {
 }
 
 /**
- * Три уровня сетки: клетки (1), чанки (4x4), сектора (32x32).
- * Все переходы заданы таблицами ниже: u — размер единицы уровня на экране в dp.
- * Чтобы поменять плавность или пороги, достаточно поправить числа в install().
+ * Параметры перехода «мелкий уровень -> крупный», все числа в dp размера МЕЛКОЙ единицы на экране:
+ * a — крупная линия появляется (hi) и становится полной (lo); s — мелкие линии бледнеют и сужаются, затем исчезают;
+ * n — крупная линия становится обычной; fi — крупная заливка появляется; fo — мелкая заливка исчезает.
  */
+private class Tr(
+    val aHi: Double, val aLo: Double,
+    val sHi: Double, val sMid: Double, val sEnd: Double,
+    val nHi: Double, val nLo: Double,
+    val fiHi: Double, val fiLo: Double,
+    val foHi: Double, val foLo: Double
+)
+private val T1 = Tr(50.0, 28.0, 40.0, 8.0, 4.0, 14.0, 6.0, 14.0, 6.0, 10.0, 4.0)   // клетки -> чанки
+private val T2 = Tr(22.0, 12.0, 16.0, 7.0, 4.0, 8.0, 4.0, 8.0, 4.0, 8.0, 4.0)      // чанки -> сектора
+
+private fun buildLevels(c: LodConfig) = listOf(
+    Level("sectors", c.sectorSize, 2.5, c.sectorChunks * T2.aHi * c.t2 * 1.05),
+    Level("chunks", c.chunkSize, 3.0, c.chunkSize * T1.aHi * c.t1 * 1.05),
+    Level("cells", 1, 3.0, 1.0e6)
+)
+
 object Lod {
-    val levels = listOf(
-        Level("sectors", 32, 2.5, 190.0),
-        Level("chunks", 4, 3.0, 210.0),
-        Level("cells", 1, 3.0, 1.0e6)
-    )
+    var config = LodConfig()
+        private set
+    var levels: List<Level> = buildLevels(LodConfig())
+        private set
+
+    fun configure(c: LodConfig) { config = c; levels = buildLevels(c) }
+
+    private fun put(style: Style, layer: Layer) {
+        if (style.getLayer("chests-s") != null) style.addLayerBelow(layer, "chests-s") else style.addLayer(layer)
+    }
+
+    fun reinstall(style: Style) {
+        listOf("sectors-line", "chunks-line", "cells-line", "cells-fill", "chunks-fill", "sectors-fill").forEach { style.removeLayer(it) }
+        listOf("sectors", "chunks", "cells").forEach { style.removeSource(it) }
+        install(style)
+    }
 
     fun install(style: Style) {
+        val c = config
+        val k = c.chunkSize; val sec = c.sectorSize; val m = c.sectorChunks
+        val t1 = c.t1; val t2 = c.t2
         val empty = FeatureCollection.fromFeatures(emptyList<Feature>())
         levels.forEach { style.addSource(GeoJsonSource(it.id, empty)) }
         val green = Color.parseColor("#2ecc71")
@@ -77,26 +128,32 @@ object Lod {
         val dark = "#145a32"
 
         // Заливки: сначала самые крупные
-        style.addLayer(FillLayer("sectors-fill", "sectors").withProperties(
-            fillColor(byFill()), fillOpacity(interp(32, 2.5 to 0f, 10.0 to 0.45f, 32.0 to 0.45f, 64.0 to 0f))))
-        style.addLayer(FillLayer("chunks-fill", "chunks").withProperties(
-            fillColor(byFill()), fillOpacity(interp(4, 4.0 to 0f, 8.0 to 0.45f, 24.0 to 0.45f, 56.0 to 0f))))
-        style.addLayer(FillLayer("cells-fill", "cells").withProperties(
-            fillColor("#2ecc71"), fillOpacity(interp(1, 4.0 to 0f, 10.0 to 0.45f))))
+        put(style, FillLayer("sectors-fill", "sectors").withProperties(
+            fillColor(byFill()),
+            fillOpacity(interp(sec, 2.5 to 0f, 10.0 to 0.45f, m * T2.fiLo * t2 to 0.45f, m * T2.fiHi * t2 to 0f))))
+        put(style, FillLayer("chunks-fill", "chunks").withProperties(
+            fillColor(byFill()),
+            fillOpacity(interp(k, T2.foLo * t2 to 0f, T2.foHi * t2 to 0.45f, k * T1.fiLo * t1 to 0.45f, k * T1.fiHi * t1 to 0f))))
+        put(style, FillLayer("cells-fill", "cells").withProperties(
+            fillColor("#2ecc71"),
+            fillOpacity(interp(1, T1.foLo * t1 to 0f, T1.foHi * t1 to 0.45f))))
 
         // Линии: сверху самые крупные
-        style.addLayer(LineLayer("cells-line", "cells").withProperties(
+        put(style, LineLayer("cells-line", "cells").withProperties(
             lineColor(dark),
-            lineOpacity(interp(1, 4.0 to 0f, 8.0 to 0.15f, 40.0 to 0.9f, 60.0 to 1f)),
-            lineWidth(interp(1, 4.0 to 0.2f, 8.0 to 0.5f, 40.0 to 1.5f, 150.0 to 2f, 600.0 to 2.5f))))
-        style.addLayer(LineLayer("chunks-line", "chunks").withProperties(
+            lineOpacity(interp(1, T1.sEnd * t1 to 0f, T1.sMid * t1 to 0.15f, T1.sHi * t1 to 0.9f, T1.sHi * 1.5 * t1 to 1f)),
+            lineWidth(interp(1, T1.sEnd * t1 to 0.2f, T1.sMid * t1 to 0.5f, T1.sHi * t1 to 1.5f, 150.0 to 2f, 600.0 to 2.5f))))
+        put(style, LineLayer("chunks-line", "chunks").withProperties(
             lineColor(dark),
-            lineOpacity(interp(4, 4.0 to 0f, 7.0 to 0.15f, 16.0 to 0.9f, 24.0 to 1f, 112.0 to 1f, 200.0 to 0f)),
-            lineWidth(interp(4, 4.0 to 0.2f, 7.0 to 0.5f, 16.0 to 1.3f, 24.0 to 1.3f, 56.0 to 2.6f, 112.0 to 2.6f, 200.0 to 1f))))
-        style.addLayer(LineLayer("sectors-line", "sectors").withProperties(
+            lineOpacity(interp(k, T2.sEnd * t2 to 0f, T2.sMid * t2 to 0.15f, T2.sHi * t2 to 0.9f,
+                k * T1.nLo * t1 to 1f, k * T1.aLo * t1 to 1f, k * T1.aHi * t1 to 0f)),
+            lineWidth(interp(k, T2.sEnd * t2 to 0.2f, T2.sMid * t2 to 0.5f, T2.sHi * t2 to 1.3f,
+                k * T1.nLo * t1 to 1.3f, k * T1.nHi * t1 to 2.6f, k * T1.aLo * t1 to 2.6f, k * T1.aHi * t1 to 1f))))
+        put(style, LineLayer("sectors-line", "sectors").withProperties(
             lineColor(dark),
-            lineOpacity(interp(32, 2.5 to 0f, 10.0 to 1f, 96.0 to 1f, 176.0 to 0f)),
-            lineWidth(interp(32, 2.5 to 0.6f, 10.0 to 1.3f, 32.0 to 1.3f, 64.0 to 2.6f, 96.0 to 2.6f, 176.0 to 1f))))
+            lineOpacity(interp(sec, 2.5 to 0f, 10.0 to 1f, m * T2.aLo * t2 to 1f, m * T2.aHi * t2 to 0f)),
+            lineWidth(interp(sec, 2.5 to 0.6f, 10.0 to 1.3f, m * T2.nLo * t2 to 1.3f, m * T2.nHi * t2 to 2.6f,
+                m * T2.aLo * t2 to 2.6f, m * T2.aHi * t2 to 1f))))
     }
 
     /** Цвет блока определяется только заполненностью (корень — чтобы редкие блоки отличались заметнее). */

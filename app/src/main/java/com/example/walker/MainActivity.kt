@@ -121,6 +121,9 @@ class MainActivity : ComponentActivity() {
                 var settings by remember { mutableStateOf(false) }
                 val showN by Repo.showNotif.collectAsState()
                 val pinN by Repo.pinNotif.collectAsState()
+                val leftN by Repo.leftHanded.collectAsState()
+                val lodCfg by Repo.lod.collectAsState()
+                var lodDlg by remember { mutableStateOf(false) }
                 var status by remember { mutableStateOf(false) }
                 var logShow by remember { mutableStateOf(false) }
                 var checks by remember { mutableStateOf(emptyList<Check>()) }
@@ -139,10 +142,11 @@ class MainActivity : ComponentActivity() {
                     WalkMap(Modifier.fillMaxSize(), controller)
                     Hud(
                         modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(8.dp),
-                        warnings = problems, onWarn = { status = true }, onMenu = { menu = true }
+                        warnings = problems, onWarn = { status = true }, leftHanded = leftN, onMenu = { menu = true }
                     )
                     BottomBar(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 24.dp),
+                        mirrored = leftN,
                         left = { VersionLabel(Updater.currentName(ctx)) { news = true } }
                     ) {
                         Button(
@@ -157,7 +161,7 @@ class MainActivity : ComponentActivity() {
                         ) { Text(if (tracking) "Закончить прогулку" else "Начать прогулку", maxLines = 2, textAlign = TextAlign.Center) }
                     }
                     Column(
-                        Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 12.dp, bottom = 20.dp),
+                        Modifier.align(if (leftN) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -201,6 +205,7 @@ class MainActivity : ComponentActivity() {
                     gpsLabel = gpsText(gpsMs), onGps = { gps = true },
                     show = showN, onShow = { Repo.setShowNotif(ctx, it) },
                     pin = pinN, onPin = { Repo.setPinNotif(ctx, it) },
+                    leftHanded = leftN, onLeftHanded = { Repo.setLeftHanded(ctx, it) }, onLod = { lodDlg = true },
                     notifEnabled = checks.none { it.title == "Уведомления" && !it.ok },
                     onOpenNotif = {
                         try { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }
@@ -220,6 +225,7 @@ class MainActivity : ComponentActivity() {
                     onDismiss = { status = false }
                 )
                 if (logShow) LogDialog(logLines) { logShow = false }
+                if (lodDlg) LodDialog(lodCfg, onApply = { Repo.setLod(ctx, it) }, onDismiss = { lodDlg = false })
                 if (gps) GpsDialog(gpsMs, onPick = { Repo.setGpsInterval(ctx, it) }, onDismiss = { gps = false })
                 if (news) {
                     val text = remember { ctx.assets.open("changelog.txt").bufferedReader().use { it.readText() } }
@@ -270,7 +276,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun Hud(modifier: Modifier, warnings: Int, onWarn: () -> Unit, onMenu: () -> Unit) {
+fun Hud(modifier: Modifier, warnings: Int, onWarn: () -> Unit, leftHanded: Boolean, onMenu: () -> Unit) {
     val profile by Repo.dao.profile().collectAsState(null)
     val cells by Repo.dao.count().collectAsState(0)
     val xp = profile?.xp ?: 0
@@ -281,7 +287,11 @@ fun Hud(modifier: Modifier, warnings: Int, onWarn: () -> Unit, onMenu: () -> Uni
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
         border = BorderStroke(1.5.dp, Color(0xFF424242))
     ) {
-        Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.Top) {
+        Row(
+            Modifier.padding(start = if (leftHanded) 4.dp else 12.dp, top = 8.dp, bottom = 8.dp, end = if (leftHanded) 12.dp else 4.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            if (leftHanded) MenuDots(onMenu)
             Column(Modifier.weight(1f).padding(top = 4.dp)) {
                 Text("Уровень $lvl", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("Монеты: ${profile?.coins ?: 0}  ·  клеток: $cells", maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -295,9 +305,7 @@ fun Hud(modifier: Modifier, warnings: Int, onWarn: () -> Unit, onMenu: () -> Uni
                     )
                 }
             }
-            Box(Modifier.size(48.dp).clickable(onClick = onMenu), contentAlignment = Alignment.Center) {
-                Text("⋮", fontSize = 24.sp)
-            }
+            if (!leftHanded) MenuDots(onMenu)
         }
     }
 }
@@ -333,6 +341,7 @@ fun WalkMap(modifier: Modifier, controller: MapController) {
             m.setMinZoomPreference(MIN_ZOOM)
             m.uiSettings.isCompassEnabled = false
             m.setStyle(STYLE_URL) { style ->
+                Lod.configure(Repo.lod.value)
                 Lod.install(style)
                 style.addImage("chest", ChestIcon.bitmap())
                 style.addSource(GeoJsonSource("chests", emptyFc()))
@@ -340,7 +349,7 @@ fun WalkMap(modifier: Modifier, controller: MapController) {
                 style.addLayer(SymbolLayer("chests-s", "chests").withProperties(
                     iconImage("chest"),
                     iconSize(Expression.interpolate(Expression.linear(), Expression.zoom(),
-                        Expression.stop(10.5, 0.2f), Expression.stop(14, 0.3f), Expression.stop(17, 0.42f), Expression.stop(19, 0.56f))),
+                        Expression.stop(10.5, 0.4f), Expression.stop(14, 0.6f), Expression.stop(17, 0.84f), Expression.stop(19, 1.12f))),
                     iconOpacity(Expression.interpolate(Expression.linear(), Expression.zoom(),
                         Expression.stop(10.5, 0f), Expression.stop(11.5, 1f))),
                     iconAllowOverlap(true), iconIgnorePlacement(true)))
@@ -372,6 +381,15 @@ fun WalkMap(modifier: Modifier, controller: MapController) {
 
     val m = map
     if (m != null) {
+        LaunchedEffect(m) {
+            Repo.lod.collect { cfg ->
+                if (cfg != Lod.config) {
+                    Lod.configure(cfg)
+                    m.style?.let { Lod.reinstall(it) }
+                    idle.update { it + 1 }
+                }
+            }
+        }
         LaunchedEffect(m) {
             merge(idle.map { }, Repo.dao.count().map { }, Repo.events.map { }).collectLatest { refresh(m) }
         }

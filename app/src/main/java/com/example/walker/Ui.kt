@@ -11,6 +11,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -107,6 +112,7 @@ fun SettingsDialog(
     show: Boolean, onShow: (Boolean) -> Unit,
     pin: Boolean, onPin: (Boolean) -> Unit,
     notifEnabled: Boolean, onOpenNotif: () -> Unit,
+    leftHanded: Boolean, onLeftHanded: (Boolean) -> Unit, onLod: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -116,6 +122,8 @@ fun SettingsDialog(
         text = {
             DialogColumn {
                 MenuItem("Частота GPS: $gpsLabel", onGps)
+                MenuItem("Чанки и сектора…", onLod)
+                SwitchRow("Леворукий режим", "Кнопки карты и меню слева, номер версии справа", leftHanded, true, onLeftHanded)
                 if (!notifEnabled) {
                     Text("⚠ Эта настройка требует включить уведомления в телефоне", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                     MenuItem("Открыть настройки уведомлений", onOpenNotif)
@@ -249,9 +257,9 @@ fun ImportDialog(onMerge: () -> Unit, onReplace: () -> Unit, onDismiss: () -> Un
     )
 }
 
-/** Слева — плашка, по центру — кнопка. Если не помещаются в один ряд (узкий экран, крупный шрифт) — плашка встаёт над кнопкой. */
+/** Плашка у края (слева или справа), кнопка по центру. Если не помещаются в один ряд — плашка встаёт над кнопкой. */
 @Composable
-fun BottomBar(modifier: Modifier, left: @Composable () -> Unit, center: @Composable () -> Unit) {
+fun BottomBar(modifier: Modifier, mirrored: Boolean, left: @Composable () -> Unit, center: @Composable () -> Unit) {
     Layout(content = { Box { left() }; Box { center() } }, modifier = modifier) { ms, c ->
         val w = c.maxWidth
         val gap = 8.dp.roundToPx()
@@ -259,18 +267,60 @@ fun BottomBar(modifier: Modifier, left: @Composable () -> Unit, center: @Composa
         val btn = ms[1].measure(Constraints(maxWidth = w))
         if (pill.width + gap + btn.width > w) {
             layout(w, pill.height + gap + btn.height) {
-                pill.placeRelative(0, 0)
+                pill.placeRelative(if (mirrored) w - pill.width else 0, 0)
                 btn.placeRelative((w - btn.width) / 2, pill.height + gap)
             }
         } else {
             val h = maxOf(pill.height, btn.height)
-            val x = ((w - btn.width) / 2).coerceAtLeast(pill.width + gap).coerceAtMost(w - btn.width)
+            val centered = (w - btn.width) / 2
+            val x = if (mirrored) centered.coerceAtMost(w - pill.width - gap - btn.width).coerceAtLeast(0)
+                    else centered.coerceAtLeast(pill.width + gap).coerceAtMost(w - btn.width)
             layout(w, h) {
-                pill.placeRelative(0, (h - pill.height) / 2)
+                pill.placeRelative(if (mirrored) w - pill.width else 0, (h - pill.height) / 2)
                 btn.placeRelative(x, (h - btn.height) / 2)
             }
         }
     }
+}
+
+@Composable
+fun MenuDots(onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Text("⋮", fontSize = 24.sp)
+    }
+}
+
+@Composable
+fun LodDialog(cfg: LodConfig, onApply: (LodConfig) -> Unit, onDismiss: () -> Unit) {
+    var k by remember(cfg) { mutableStateOf(cfg.chunkSize.toFloat()) }
+    var m by remember(cfg) { mutableStateOf(cfg.sectorChunks.toFloat()) }
+    var t1 by remember(cfg) { mutableStateOf(cfg.chunkThr.toFloat()) }
+    var t2 by remember(cfg) { mutableStateOf(cfg.sectorThr.toFloat()) }
+    fun commit() = onApply(LodConfig(k.roundToInt(), m.roundToInt(), t1.roundToInt(), t2.roundToInt()))
+    fun meters(v: Double) = if (v >= 1000) "%.1f км".format(v / 1000) else "${v.toInt()} м"
+    val kk = k.roundToInt(); val mm = m.roundToInt()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        dismissButton = { TextButton(onClick = { onApply(LodConfig()) }) { Text("По умолчанию") } },
+        title = { DialogTitle("Чанки и сектора") },
+        text = {
+            DialogColumn {
+                Text("Размер чанка: $kk×$kk клеток (≈ ${meters(kk * 49.0)})")
+                Slider(value = k, onValueChange = { k = it }, onValueChangeFinished = { commit() }, valueRange = 2f..8f, steps = 5)
+                Text("Размер сектора: $mm×$mm чанков (≈ ${meters(kk * mm * 49.0)})")
+                Slider(value = m, onValueChange = { m = it }, onValueChangeFinished = { commit() }, valueRange = 2f..8f, steps = 5)
+                Text("Чанки появляются: ${LodConfig.THR_NAMES[t1.roundToInt().coerceIn(0, 4)]}")
+                Slider(value = t1, onValueChange = { t1 = it }, onValueChangeFinished = { commit() }, valueRange = 0f..4f, steps = 3)
+                Text("Сектора появляются: ${LodConfig.THR_NAMES[t2.roundToInt().coerceIn(0, 4)]}")
+                Slider(value = t2, onValueChange = { t2 = it }, onValueChangeFinished = { commit() }, valueRange = 0f..4f, steps = 3)
+                Text(
+                    "«Рано» — укрупнение начинается, пока клетки ещё крупные; «поздно» — когда они совсем мелкие. Применяется сразу.",
+                    style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    )
 }
 
 /** Круглая кнопка карты в общем стиле: серая подложка, тёмная обводка, фиолетовый акцент. */
