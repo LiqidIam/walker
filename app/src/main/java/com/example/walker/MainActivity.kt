@@ -447,9 +447,7 @@ private suspend fun refresh(m: MapLibreMap) {
     val a = Cell(minOf(p.x, q.x), minOf(p.y, q.y))
     val c = Cell(maxOf(p.x, q.x), maxOf(p.y, q.y))
 
-    withContext(Dispatchers.Default) {
-        Lod.refresh(style, z, a, c, Repo.lod.value, Repo.dao)
-    }
+    Lod.refresh(style, z, a, c, Repo.lod.value, Repo.dao)
 
     val chestSrc = style.getSourceAs<GeoJsonSource>("chests") ?: return
     val chunks = (abs(c.x - a.x) / Game.CHUNK + 2).toLong() * (abs(c.y - a.y) / Game.CHUNK + 2)
