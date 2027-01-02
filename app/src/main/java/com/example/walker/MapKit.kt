@@ -113,6 +113,8 @@ object Lod {
     private const val SECTORS = "sectors-edges"
     private const val CHUNK_FILL = "chunks-fill"
 
+    private var lastDiag = 0L
+
     var config = LodConfig()
         private set
     var levels: List<Level> = buildLevels(LodConfig())
@@ -163,12 +165,12 @@ object Lod {
         ))
         put(style, FillLayer("cells-fill", CELLS).withProperties(
             fillColor("#2ecc71"),
-            fillOpacity(interp(1, T1.foLo * t1 to 0f, T1.foHi * t1 to 0.45f))
+            fillOpacity(0.45f)
         ))
         put(style, LineLayer("cells-line", CELLS).withProperties(
             lineColor(dark),
-            lineOpacity(interp(1, T1.sEnd * t1 to 0f, T1.sMid * t1 to 0.15f, T1.sHi * t1 to 0.9f, T1.sHi * 1.5 * t1 to 1f)),
-            lineWidth(interp(1, T1.sEnd * t1 to 0.2f, T1.sMid * t1 to 0.5f, T1.sHi * t1 to 1.5f, 150.0 to 2f, 600.0 to 2.5f))
+            lineOpacity(0.75f),
+            lineWidth(1f)
         ))
         put(style, LineLayer(CHUNKS, CHUNKS).withProperties(
             lineColor(dark),
@@ -186,6 +188,19 @@ object Lod {
                 m * T2.nLo * t2 to 1.3f, m * T2.nHi * t2 to 2.6f,
                 m * T2.aLo * t2 to 2.6f, m * T2.aHi * t2 to 1f))
         ))
+    }
+
+    /** Полигон одной клетки — по тем же координатам, что и у сундуков. */
+    private fun cellFeature(x: Int, y: Int): Feature {
+        val w = Grid.lon(x)
+        val e = Grid.lon(x + 1)
+        val n = Grid.lat(y)
+        val s = Grid.lat(y + 1)
+        val pts = listOf(
+            Point.fromLngLat(w, n), Point.fromLngLat(e, n),
+            Point.fromLngLat(e, s), Point.fromLngLat(w, s), Point.fromLngLat(w, n)
+        )
+        return Feature.fromGeometry(Polygon.fromLngLats(listOf(pts)))
     }
 
     /** Заливка блока: цвет зависит только от заполненности. */
@@ -245,8 +260,8 @@ object Lod {
         val showChunks = pxPerUnit(z, k) >= 4.0
         val showSectors = pxPerUnit(z, sec) >= 2.0
 
-        val cells = if (showCells) withContext(Dispatchers.Default) {
-            dao.blocksIn(1, a.x, c.x, a.y, c.y)
+        val raw = if (showCells) withContext(Dispatchers.Default) {
+            dao.cellsIn(a.x, c.x, a.y, c.y)
         } else emptyList()
 
         val chunks = if (showChunks) withContext(Dispatchers.Default) {
@@ -260,11 +275,12 @@ object Lod {
                 .map { Block(it.key.gx, it.key.gy, it.value.sumOf { b -> b.n }) }
         } else emptyList()
 
-        val cellFeatures = cells.map { fill(it, 1) }
+        val cellFeatures = raw.map { cellFeature(it.x, it.y) }
         style.getSourceAs<GeoJsonSource>(CELLS)?.setGeoJson(FeatureCollection.fromFeatures(cellFeatures))
-        Diag.log("MAP", "z=%.2f cells=%d/%d chunks=%d sectors=%d pxCell=%.1f fill=%s".format(
-            z, cellFeatures.size, cells.size, chunks.size, sectors.size, pxPerUnit(z, 1),
-            style.getLayer("cells-fill") != null))
+        if (System.currentTimeMillis() - lastDiag > 3000) {
+            lastDiag = System.currentTimeMillis()
+            Repo.events.tryEmit("MAP z=%.1f cells=%d chunks=%d sectors=%d".format(z, cellFeatures.size, chunks.size, sectors.size))
+        }
         style.getSourceAs<GeoJsonSource>(CHUNKS)?.setGeoJson(
             FeatureCollection.fromFeatures(borders(chunks, k))
         )
