@@ -146,7 +146,7 @@ class MainActivity : ComponentActivity() {
                     act.lifecycle.addObserver(o)
                     onDispose { act.lifecycle.removeObserver(o) }
                 }
-                LaunchedEffect(showN) { checks = SystemCheck.run(ctx) }
+                LaunchedEffect(Unit) { checks = SystemCheck.run(ctx) }
                 LaunchedEffect(Unit) { Repo.events.collect { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() } }
                 LaunchedEffect(Unit) { Updater.check(ctx, false) }
                 Box(Modifier.fillMaxSize()) {
