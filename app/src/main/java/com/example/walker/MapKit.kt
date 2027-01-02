@@ -260,9 +260,11 @@ object Lod {
                 .map { Block(it.key.gx, it.key.gy, it.value.sumOf { b -> b.n }) }
         } else emptyList()
 
-        style.getSourceAs<GeoJsonSource>(CELLS)?.setGeoJson(
-            FeatureCollection.fromFeatures(cells.map { fill(it, 1) })
-        )
+        val cellFeatures = cells.map { fill(it, 1) }
+        style.getSourceAs<GeoJsonSource>(CELLS)?.setGeoJson(FeatureCollection.fromFeatures(cellFeatures))
+        Diag.log("MAP", "z=%.2f cells=%d/%d chunks=%d sectors=%d pxCell=%.1f fill=%s".format(
+            z, cellFeatures.size, cells.size, chunks.size, sectors.size, pxPerUnit(z, 1),
+            style.getLayer("cells-fill") != null))
         style.getSourceAs<GeoJsonSource>(CHUNKS)?.setGeoJson(
             FeatureCollection.fromFeatures(borders(chunks, k))
         )
@@ -310,6 +312,8 @@ class MapController {
             val c = LocationServices.getFusedLocationProviderClient(ctx)
             client = c
             c.lastLocation.addOnSuccessListener { l -> if (l != null) preview.value = l }
+            c.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+                .addOnSuccessListener { l -> if (l != null) preview.value = l }
             val req = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 1000L)
                 .setMinUpdateIntervalMillis(500L)
                 .build()
