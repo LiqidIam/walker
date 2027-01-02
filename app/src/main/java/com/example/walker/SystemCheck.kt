@@ -50,7 +50,7 @@ object SystemCheck {
         else
             Check("Службы геолокации", false, "Геолокация выключена в телефоне, GPS не будет работать.", "Открыть настройки", Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
 
-        val chId = if (Repo.showNotif.value) TrackingService.CH_NORMAL else TrackingService.CH_QUIET
+        val chId = TrackingService.CH_NORMAL
         val ch = ctx.getSystemService(NotificationManager::class.java).getNotificationChannel(chId)
         out += when {
             !NotificationManagerCompat.from(ctx).areNotificationsEnabled() ->

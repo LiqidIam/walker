@@ -205,8 +205,6 @@ object Lod {
         return out
     }
 
-    fun update(style: Style, cells: Style) { /* не используется */ }
-
     /** Пересобирает геометрию уровней для текущего вида. */
     suspend fun refresh(style: Style, z: Double, a: Cell, c: Cell, cfg: LodConfig, dao: WalkDao) {
         val k = cfg.chunkSize; val sec = cfg.sectorSize; val m = cfg.sectorChunks
