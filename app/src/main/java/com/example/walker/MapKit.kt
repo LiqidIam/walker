@@ -236,7 +236,69 @@ object Lod {
     }
 }
 
-12f, 36f); quadTo(48f, 4f, 84f, 36f); lineTo(84f, 46f); close()
+/** Управление картой извне: масштаб, север, режим «следовать за пользователем». */
+class MapController {
+    var map: MapLibreMap? = null
+    var pendingCenter = false
+    val follow = MutableStateFlow(Follow.OFF)
+    val bearing = MutableStateFlow(0f)
+    val preview = MutableStateFlow<Location?>(null)
+    private var client: FusedLocationProviderClient? = null
+    private val cb = object : LocationCallback() {
+        override fun onLocationResult(r: LocationResult) { r.lastLocation?.let { preview.value = it } }
+    }
+
+    fun zoomIn() { map?.animateCamera(CameraUpdateFactory.zoomIn()) }
+    fun zoomOut() { map?.animateCamera(CameraUpdateFactory.zoomOut()) }
+    fun resetNorth() { map?.animateCamera(CameraUpdateFactory.bearingTo(0.0)) }
+
+    /** Центрирует на пользователе; если карта сильно отдалена, приближает. */
+    fun centerFirst(l: Location) {
+        val m = map ?: return
+        val ll = LatLng(l.latitude, l.longitude)
+        val update = if (m.cameraPosition.zoom < 14.0) CameraUpdateFactory.newLatLngZoom(ll, 16.0) else CameraUpdateFactory.newLatLng(ll)
+        m.animateCamera(update, 500)
+    }
+
+    /** Следование: масштаб не меняется. */
+    fun centerOn(l: Location) {
+        map?.animateCamera(CameraUpdateFactory.newLatLng(LatLng(l.latitude, l.longitude)), 500)
+    }
+
+    /** Пока прогулка не идёт, местоположение для кнопки берём из короткого опроса GPS. */
+    fun startPreview(ctx: Context) {
+        if (client != null) return
+        try {
+            val c = LocationServices.getFusedLocationProviderClient(ctx)
+            client = c
+            c.requestLocationUpdates(LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L).build(), cb, Looper.getMainLooper())
+        } catch (e: SecurityException) { client = null }
+    }
+
+    fun stopPreview() {
+        client?.removeLocationUpdates(cb)
+        client = null
+    }
+}
+
+/** Иконка сундука рисуется кодом, отдельные файлы не нужны. */
+object ChestIcon {
+    fun bitmap(): Bitmap {
+        val s = 96
+        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4f; strokeJoin = Paint.Join.ROUND }
+        val dark = Color.parseColor("#3e2208")
+        val gold = Color.parseColor("#f1c40f")
+        val goldDark = Color.parseColor("#7d6608")
+
+        val body = RectF(12f, 46f, 84f, 82f)
+        fill.color = Color.parseColor("#8d5524"); c.drawRoundRect(body, 6f, 6f, fill)
+        line.color = dark; c.drawRoundRect(body, 6f, 6f, line)
+
+        val lid = Path().apply {
+            moveTo(12f, 46f); lineTo(12f, 36f); quadTo(48f, 4f, 84f, 36f); lineTo(84f, 46f); close()
         }
         fill.color = Color.parseColor("#a9672c"); c.drawPath(lid, fill)
         line.color = dark; c.drawPath(lid, line)
