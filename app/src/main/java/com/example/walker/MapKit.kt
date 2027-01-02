@@ -36,6 +36,7 @@ import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
 import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /** Минимальный зум: масштаб страны, нужен только для навигации. */
@@ -229,6 +230,9 @@ object Lod {
         return out
     }
 
+    /** Сколько экранных точек занимает единица размера size при данном зуме. */
+    private fun pxPerUnit(z: Double, size: Int) = 512.0 * 2.0.pow(z) / Grid.N / size
+
     /** Пересобирает геометрию уровней под текущий вид. */
     suspend fun refresh(style: Style, z: Double, a: Cell, c: Cell, cfg: LodConfig, dao: WalkDao) {
         val k = cfg.chunkSize
@@ -237,14 +241,14 @@ object Lod {
         val chunkLevel = levels[1]
         val sectorLevel = levels[0]
         val cellsSrc = style.getSourceAs<GeoJsonSource>(CELLS)
-        if (z < chunkLevel.minZoom || z > chunkLevel.maxZoom) {
+        if (pxPerUnit(z, 1) < 2.0) {
             cellsSrc?.setGeoJson(empty())
         } else {
             cellsSrc?.setGeoJson(FeatureCollection.fromFeatures(dao.blocksIn(1, a.x, c.x, a.y, c.y).map { fill(it, 1) }))
         }
         val chunkSrc = style.getSourceAs<GeoJsonSource>(CHUNKS)
         val fillSrc = style.getSourceAs<GeoJsonSource>(CHUNK_FILL)
-        if (z < chunkLevel.minZoom || z > chunkLevel.maxZoom) {
+        if (pxPerUnit(z, k) < 4.0) {
             chunkSrc?.setGeoJson(empty())
             fillSrc?.setGeoJson(empty())
         } else {
@@ -254,7 +258,7 @@ object Lod {
             fillSrc?.setGeoJson(FeatureCollection.fromFeatures(polys))
         }
         val secSrc = style.getSourceAs<GeoJsonSource>(SECTORS)
-        if (z < sectorLevel.minZoom || z > sectorLevel.maxZoom) {
+        if (pxPerUnit(z, sec) < 2.0) {
             secSrc?.setGeoJson(empty())
         } else {
             val blocks = dao.blocksIn(sec, (a.x / sec) * sec, (c.x / sec) * sec + sec - 1,
@@ -301,10 +305,22 @@ class MapController {
         try {
             val c = LocationServices.getFusedLocationProviderClient(ctx)
             client = c
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L).build()
+            c.lastLocation.addOnSuccessListener { l -> if (l != null) preview.value = l }
+            val req = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 1000L)
+                .setMinUpdateIntervalMillis(500L)
+                .build()
             c.requestLocationUpdates(req, cb, Looper.getMainLooper())
         } catch (e: SecurityException) {
             client = null
+        }
+    }
+
+    /** Быстрое первое приближение: последняя известная точка без запуска постоянного опроса. */
+    fun warmUp(ctx: Context) {
+        try {
+            LocationServices.getFusedLocationProviderClient(ctx).lastLocation
+                .addOnSuccessListener { l -> if (l != null && preview.value == null) preview.value = l }
+        } catch (e: SecurityException) {
         }
     }
 

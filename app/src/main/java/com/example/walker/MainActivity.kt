@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
                 val controller = remember { MapController() }
                 val follow by controller.follow.collectAsState()
                 val bearing by controller.bearing.collectAsState()
+                LaunchedEffect(Unit) { controller.warmUp(ctx) }
                 LaunchedEffect(Unit) {
                     combine(controller.follow, Repo.tracking) { f, t -> f != Follow.OFF && !t }
                         .distinctUntilChanged()
