@@ -26,9 +26,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -85,6 +88,31 @@ private fun SwitchRow(title: String, hint: String, checked: Boolean, enabled: Bo
 }
 
 @Composable
+fun ChestDialog(cfg: ChestCfg, onApply: (ChestCfg) -> Unit, onDismiss: () -> Unit) {
+    var size by remember(cfg) { mutableStateOf(cfg.scale) }
+    var from by remember(cfg) { mutableStateOf(cfg.fromZoom) }
+    fun commit() = onApply(ChestCfg(size, from))
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        dismissButton = { TextButton(onClick = { onApply(ChestCfg()) }) { Text("По умолчанию") } },
+        title = { DialogTitle("Сундуки") },
+        text = {
+            DialogColumn {
+                Text("Размер: ×%.1f".format(size))
+                Slider(value = size, onValueChange = { size = it }, onValueChangeFinished = { commit() }, valueRange = 0.6f..3f, steps = 11)
+                Text("Показывать с масштаба: %.1f".format(from))
+                Slider(value = from, onValueChange = { from = it }, onValueChangeFinished = { commit() }, valueRange = 6f..14f, steps = 15)
+                Text(
+                    "Меньше масштаб — дальше видно карту. Ниже выбранного значения сундуки скрываются, чтобы не загромождать карту. Применяется сразу.",
+                    style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    )
+}
+
+@Composable
 fun MenuDialog(
     onDismiss: () -> Unit, onSettings: () -> Unit, statusLabel: String, onStatus: () -> Unit,
     onExport: () -> Unit, onImport: () -> Unit, onCheck: () -> Unit, onNews: () -> Unit
@@ -109,10 +137,9 @@ fun MenuDialog(
 @Composable
 fun SettingsDialog(
     gpsLabel: String, onGps: () -> Unit,
-    show: Boolean, onShow: (Boolean) -> Unit,
     pin: Boolean, onPin: (Boolean) -> Unit,
     notifEnabled: Boolean, onOpenNotif: () -> Unit,
-    leftHanded: Boolean, onLeftHanded: (Boolean) -> Unit, onLod: () -> Unit,
+    leftHanded: Boolean, onLeftHanded: (Boolean) -> Unit, onLod: () -> Unit, onChest: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -123,20 +150,16 @@ fun SettingsDialog(
             DialogColumn {
                 MenuItem("Частота GPS: $gpsLabel", onGps)
                 MenuItem("Чанки и сектора…", onLod)
+                MenuItem("Сундуки…", onChest)
                 SwitchRow("Леворукий режим", "Кнопки карты и меню слева, номер версии справа", leftHanded, true, onLeftHanded)
                 if (!notifEnabled) {
                     Text("⚠ Эта настройка требует включить уведомления в телефоне", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                     MenuItem("Открыть настройки уведомлений", onOpenNotif)
                 }
                 SwitchRow(
-                    "Показывать уведомления",
-                    "Выкл: компактное уведомление без значка в строке состояния (Android требует уведомление, пока идёт запись GPS)",
-                    show, notifEnabled, onShow
-                )
-                SwitchRow(
                     "Зафиксировать уведомление во время прогулки",
                     "Если смахнуть уведомление, оно вернётся через 1–2 секунды",
-                    pin, notifEnabled && show, onPin
+                    pin, notifEnabled, onPin
                 )
             }
         }
@@ -219,12 +242,28 @@ fun GpsDialog(current: Long, onPick: (Long) -> Unit, onDismiss: () -> Unit) {
 }
 
 @Composable
-fun NewsDialog(version: String, text: String, onDismiss: () -> Unit) {
+fun NewsDialog(text: String, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
-        title = { DialogTitle("Что нового (сейчас v$version)") },
-        text = { DialogColumn { Text(text) } }
+        title = { DialogTitle("Что нового") },
+        text = {
+            DialogColumn {
+                val bold = androidx.compose.ui.text.SpanStyle(
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                val header = Regex("^v\\d")
+                Text(
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        text.lines().forEachIndexed { i, line ->
+                            if (i > 0) append("\n")
+                            if (header.containsMatchIn(line)) withStyle(bold) { append(line) } else append(line)
+                        }
+                    }
+                )
+            }
+        }
     )
 }
 
@@ -296,7 +335,8 @@ fun LodDialog(cfg: LodConfig, onApply: (LodConfig) -> Unit, onDismiss: () -> Uni
     var m by remember(cfg) { mutableStateOf(cfg.sectorChunks.toFloat()) }
     var t1 by remember(cfg) { mutableStateOf(cfg.chunkThr.toFloat()) }
     var t2 by remember(cfg) { mutableStateOf(cfg.sectorThr.toFloat()) }
-    fun commit() = onApply(LodConfig(k.roundToInt(), m.roundToInt(), t1.roundToInt(), t2.roundToInt()))
+    var fillCh by remember(cfg) { mutableStateOf(cfg.fillChunks) }
+    fun commit() = onApply(LodConfig(k.roundToInt(), m.roundToInt(), t1.roundToInt(), t2.roundToInt(), fillCh))
     fun meters(v: Double) = if (v >= 1000) "%.1f км".format(v / 1000) else "${v.toInt()} м"
     val kk = k.roundToInt(); val mm = m.roundToInt()
     AlertDialog(
@@ -307,15 +347,25 @@ fun LodDialog(cfg: LodConfig, onApply: (LodConfig) -> Unit, onDismiss: () -> Uni
         text = {
             DialogColumn {
                 Text("Размер чанка: $kk×$kk клеток (≈ ${meters(kk * 49.0)})")
-                Slider(value = k, onValueChange = { k = it }, onValueChangeFinished = { commit() }, valueRange = 2f..8f, steps = 5)
+                Slider(value = k, onValueChange = { k = it }, onValueChangeFinished = { commit() }, valueRange = 2f..32f, steps = 14)
                 Text("Размер сектора: $mm×$mm чанков (≈ ${meters(kk * mm * 49.0)})")
-                Slider(value = m, onValueChange = { m = it }, onValueChangeFinished = { commit() }, valueRange = 2f..8f, steps = 5)
+                Slider(value = m, onValueChange = { m = it }, onValueChangeFinished = { commit() }, valueRange = 2f..32f, steps = 14)
                 Text("Чанки появляются: ${LodConfig.THR_NAMES[t1.roundToInt().coerceIn(0, 4)]}")
                 Slider(value = t1, onValueChange = { t1 = it }, onValueChangeFinished = { commit() }, valueRange = 0f..4f, steps = 3)
                 Text("Сектора появляются: ${LodConfig.THR_NAMES[t2.roundToInt().coerceIn(0, 4)]}")
                 Slider(value = t2, onValueChange = { t2 = it }, onValueChangeFinished = { commit() }, valueRange = 0f..4f, steps = 3)
+                Row(
+                    Modifier.fillMaxWidth().clickable { fillCh = !fillCh; commit() }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Закрашивать чанки")
+                        Text("Цвет по заполненности, от бирюзового к зелёному", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Switch(checked = fillCh, onCheckedChange = { fillCh = it; commit() })
+                }
                 Text(
-                    "«Рано» — укрупнение начинается, пока клетки ещё крупные; «поздно» — когда они совсем мелкие. Применяется сразу.",
+                    "«Рано» — укрупнение начинается, пока клетки ещё крупные; «поздно» — когда они совсем мелкие. Заливка чанков всегда по умолчанию включена. Применяется сразу.",
                     style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp)
                 )
             }

@@ -28,10 +28,9 @@ class TrackingService : Service() {
         Repo.init(this)
         client = LocationServices.getFusedLocationProviderClient(this)
         WalkState.onStart(this)
-        Diag.log("SVC", "старт, GPS ${Repo.gpsMs.value / 1000} с, уведомление: показ=${Repo.showNotif.value}, фиксация=${Repo.pinNotif.value}")
+        Diag.log("SVC", "старт, GPS ${Repo.gpsMs.value / 1000} с, фиксация уведомления=${Repo.pinNotif.value}")
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_NORMAL, "Прогулка", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(CH_QUIET, "Прогулка (компактно)", NotificationManager.IMPORTANCE_MIN))
         try {
             postNotification()
         } catch (e: Exception) {
@@ -43,14 +42,9 @@ class TrackingService : Service() {
         Repo.tracking.value = true
         gpsJob = Repo.scope.launch { Repo.gpsMs.collect { restart(it) } }
         notifJob = Repo.scope.launch {
-            var lastShow = Repo.showNotif.value
             while (isActive) {
                 delay(1000)
-                val show = Repo.showNotif.value
-                if (show != lastShow) {
-                    lastShow = show
-                    postNotification()
-                } else if (show && Repo.pinNotif.value && nm.activeNotifications.none { it.id == ID }) {
+                if (Repo.pinNotif.value && nm.activeNotifications.none { it.id == ID }) {
                     Diag.log("NOTIF", "уведомление смахнули, возвращаем")
                     postNotification()
                 }
@@ -63,10 +57,9 @@ class TrackingService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val quiet = !Repo.showNotif.value
         val launch = packageManager.getLaunchIntentForPackage(packageName) ?: Intent(this, MainActivity::class.java)
         val open = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return NotificationCompat.Builder(this, if (quiet) CH_QUIET else CH_NORMAL)
+        return NotificationCompat.Builder(this, CH_NORMAL)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentTitle("Walker: идёт прогулка")
             .setContentText("Открываем новые клетки")
@@ -107,6 +100,5 @@ class TrackingService : Service() {
     companion object {
         const val ID = 1
         const val CH_NORMAL = "track"
-        const val CH_QUIET = "track_quiet"
     }
 }

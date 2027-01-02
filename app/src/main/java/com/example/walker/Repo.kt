@@ -19,10 +19,10 @@ object Repo {
     val last = MutableStateFlow<Location?>(null)
     val tracking = MutableStateFlow(false)
     val gpsMs = MutableStateFlow(3000L)
-    val showNotif = MutableStateFlow(true)
     val pinNotif = MutableStateFlow(true)
     val leftHanded = MutableStateFlow(false)
     val lod = MutableStateFlow(LodConfig())
+    val chest = MutableStateFlow(ChestCfg())
     val events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     private val lock = Mutex()
     private var prev: Location? = null
@@ -37,21 +37,26 @@ object Repo {
         scope.launch { db.dao().initProfile(Profile()) }
         val sp = prefs(app)
         gpsMs.value = sp.getLong("gps_ms", 3000L)
-        showNotif.value = sp.getBoolean("show_notif", true)
         pinNotif.value = sp.getBoolean("pin_notif", true)
         leftHanded.value = sp.getBoolean("left_handed", false)
-        lod.value = LodConfig(sp.getInt("lod_k", 4), sp.getInt("lod_m", 8), sp.getInt("lod_t1", 2), sp.getInt("lod_t2", 2))
+        lod.value = LodConfig(sp.getInt("lod_k", 16), sp.getInt("lod_m", 8), sp.getInt("lod_t1", 2), sp.getInt("lod_t2", 2), sp.getBoolean("lod_fill", true))
+        chest.value = ChestCfg(sp.getFloat("chest_scale", 1.5f), sp.getFloat("chest_from", 10.5f))
         Diag.init(app)
     }
 
     fun reset() { prev = null; lastArrival = 0L }
 
-    fun setShowNotif(ctx: Context, v: Boolean) { prefs(ctx).edit().putBoolean("show_notif", v).apply(); showNotif.value = v }
     fun setPinNotif(ctx: Context, v: Boolean) { prefs(ctx).edit().putBoolean("pin_notif", v).apply(); pinNotif.value = v }
     fun setLeftHanded(ctx: Context, v: Boolean) { prefs(ctx).edit().putBoolean("left_handed", v).apply(); leftHanded.value = v }
     fun setLod(ctx: Context, c: LodConfig) {
-        prefs(ctx).edit().putInt("lod_k", c.chunkSize).putInt("lod_m", c.sectorChunks).putInt("lod_t1", c.chunkThr.coerceIn(0, 4)).putInt("lod_t2", c.sectorThr.coerceIn(0, 4)).apply()
-        lod.value = LodConfig(c.chunkSize, c.sectorChunks, c.chunkThr.coerceIn(0, 4), c.sectorThr.coerceIn(0, 4))
+        prefs(ctx).edit().putInt("lod_k", c.chunkSize).putInt("lod_m", c.sectorChunks)
+            .putInt("lod_t1", c.chunkThr.coerceIn(0, 4)).putInt("lod_t2", c.sectorThr.coerceIn(0, 4))
+            .putBoolean("lod_fill", c.fillChunks).apply()
+        lod.value = LodConfig(c.chunkSize, c.sectorChunks, c.chunkThr.coerceIn(0, 4), c.sectorThr.coerceIn(0, 4), c.fillChunks)
+    }
+    fun setChest(ctx: Context, c: ChestCfg) {
+        prefs(ctx).edit().putFloat("chest_scale", c.scale).putFloat("chest_from", c.fromZoom).apply()
+        chest.value = c
     }
     fun setGpsInterval(ctx: Context, ms: Long) {
         prefs(ctx).edit().putLong("gps_ms", ms).apply()

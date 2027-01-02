@@ -7,6 +7,7 @@ import android.net.Uri
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.maps.Style
 import kotlin.math.abs
 import kotlin.math.hypot
 import android.provider.Settings
@@ -106,7 +107,16 @@ class MainActivity : ComponentActivity() {
                 }
                 DisposableEffect(Unit) {
                     val host = ctx as ComponentActivity
-                    val ob = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) controller.follow.value = Follow.OFF }
+                    val ob = LifecycleEventObserver { _, e ->
+                        when (e) {
+                            Lifecycle.Event.ON_STOP -> controller.stopPreview()
+                            Lifecycle.Event.ON_RESUME -> {
+                                if (controller.follow.value != Follow.OFF && !Repo.tracking.value) controller.startPreview(ctx)
+                                if (controller.follow.value == Follow.FOLLOW) (Repo.last.value ?: controller.preview.value)?.let { controller.centerOn(it) }
+                            }
+                            else -> {}
+                        }
+                    }
                     host.lifecycle.addObserver(ob)
                     onDispose { host.lifecycle.removeObserver(ob) }
                 }
@@ -119,10 +129,11 @@ class MainActivity : ComponentActivity() {
                 val gpsMs by Repo.gpsMs.collectAsState()
                 var gps by remember { mutableStateOf(false) }
                 var settings by remember { mutableStateOf(false) }
-                val showN by Repo.showNotif.collectAsState()
                 val pinN by Repo.pinNotif.collectAsState()
                 val leftN by Repo.leftHanded.collectAsState()
                 val lodCfg by Repo.lod.collectAsState()
+                val chestCfg by Repo.chest.collectAsState()
+                var chestDlg by remember { mutableStateOf(false) }
                 var lodDlg by remember { mutableStateOf(false) }
                 var status by remember { mutableStateOf(false) }
                 var logShow by remember { mutableStateOf(false) }
@@ -203,9 +214,8 @@ class MainActivity : ComponentActivity() {
                 )
                 if (settings) SettingsDialog(
                     gpsLabel = gpsText(gpsMs), onGps = { gps = true },
-                    show = showN, onShow = { Repo.setShowNotif(ctx, it) },
                     pin = pinN, onPin = { Repo.setPinNotif(ctx, it) },
-                    leftHanded = leftN, onLeftHanded = { Repo.setLeftHanded(ctx, it) }, onLod = { lodDlg = true },
+                    leftHanded = leftN, onLeftHanded = { Repo.setLeftHanded(ctx, it) }, onLod = { lodDlg = true }, onChest = { chestDlg = true },
                     notifEnabled = checks.none { it.title == "Уведомления" && !it.ok },
                     onOpenNotif = {
                         try { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }
@@ -226,10 +236,11 @@ class MainActivity : ComponentActivity() {
                 )
                 if (logShow) LogDialog(logLines) { logShow = false }
                 if (lodDlg) LodDialog(lodCfg, onApply = { Repo.setLod(ctx, it) }, onDismiss = { lodDlg = false })
+                if (chestDlg) ChestDialog(chestCfg, onApply = { Repo.setChest(ctx, it) }, onDismiss = { chestDlg = false })
                 if (gps) GpsDialog(gpsMs, onPick = { Repo.setGpsInterval(ctx, it) }, onDismiss = { gps = false })
                 if (news) {
                     val text = remember { ctx.assets.open("changelog.txt").bufferedReader().use { it.readText() } }
-                    NewsDialog(Updater.currentName(ctx), text) { news = false }
+                    NewsDialog(text) { news = false }
                 }
                 val u = upd
                 if (u != null && !hideUpdate) UpdateDialog(
@@ -348,11 +359,8 @@ fun WalkMap(modifier: Modifier, controller: MapController) {
                 style.addSource(GeoJsonSource("me", emptyFc()))
                 style.addLayer(SymbolLayer("chests-s", "chests").withProperties(
                     iconImage("chest"),
-                    iconSize(Expression.interpolate(Expression.linear(), Expression.zoom(),
-                        Expression.stop(10.5, 0.4f), Expression.stop(14, 0.6f), Expression.stop(17, 0.84f), Expression.stop(19, 1.12f))),
-                    iconOpacity(Expression.interpolate(Expression.linear(), Expression.zoom(),
-                        Expression.stop(10.5, 0f), Expression.stop(11.5, 1f))),
                     iconAllowOverlap(true), iconIgnorePlacement(true)))
+                applyChestProps(style, Repo.chest.value)
                 style.addLayer(CircleLayer("me-c", "me").withProperties(circleRadius(8f), circleColor("#2980b9"), circleStrokeColor("#ffffff"), circleStrokeWidth(3f)))
 
                 var gestureStart: LatLng? = null
@@ -381,6 +389,9 @@ fun WalkMap(modifier: Modifier, controller: MapController) {
 
     val m = map
     if (m != null) {
+        LaunchedEffect(m) {
+            Repo.chest.collect { applyChestProps(m.style, it) }
+        }
         LaunchedEffect(m) {
             Repo.lod.collect { cfg ->
                 if (cfg != Lod.config) {
@@ -413,6 +424,19 @@ fun WalkMap(modifier: Modifier, controller: MapController) {
     AndroidView(factory = { mapView }, modifier = modifier)
 }
 
+private fun applyChestProps(style: Style?, cfg: ChestCfg) {
+    val layer = style?.getLayer("chests-s") as? SymbolLayer ?: return
+    val s = cfg.scale.toDouble()
+    val from = cfg.fromZoom.toDouble()
+    layer.setProperties(
+        iconSize(Expression.interpolate(Expression.linear(), Expression.zoom(),
+            Expression.stop(from, 0.4 * s), Expression.stop(14.0, 0.6 * s),
+            Expression.stop(17.0, 0.84 * s), Expression.stop(19.0, 1.12 * s))),
+        iconOpacity(Expression.interpolate(Expression.linear(), Expression.zoom(),
+            Expression.stop(from, 0f), Expression.stop(from + 1.0, 1f)))
+    )
+}
+
 private suspend fun refresh(m: MapLibreMap) {
     val style = m.style ?: return
     val z = m.cameraPosition.zoom
@@ -422,18 +446,14 @@ private suspend fun refresh(m: MapLibreMap) {
     val a = Cell(minOf(p.x, q.x), minOf(p.y, q.y))
     val c = Cell(maxOf(p.x, q.x), maxOf(p.y, q.y))
 
-    for (lv in Lod.levels) {
-        val src = style.getSourceAs<GeoJsonSource>(lv.id) ?: continue
-        if (z < lv.minZoom || z > lv.maxZoom) { src.setGeoJson(emptyFc()); continue }
-        val f = lv.size
-        val blocks = Repo.dao.blocksIn(f, (a.x / f) * f, (c.x / f) * f + f - 1, (a.y / f) * f, (c.y / f) * f + f - 1)
-        val feats = withContext(Dispatchers.Default) { blocks.map { Lod.feature(it, f) } }
-        src.setGeoJson(FeatureCollection.fromFeatures(feats))
+    withContext(Dispatchers.Default) {
+        Lod.refresh(style, z, a, c, Repo.lod.value, Repo.dao)
     }
 
     val chestSrc = style.getSourceAs<GeoJsonSource>("chests") ?: return
     val chunks = (abs(c.x - a.x) / Game.CHUNK + 2).toLong() * (abs(c.y - a.y) / Game.CHUNK + 2)
-    val kf = if (z < 10.5 || chunks > 6000) emptyList<Feature>() else {
+    val from = Repo.chest.value.fromZoom
+    val kf = if (z < from || chunks > 6000) emptyList<Feature>() else {
         val done = Repo.dao.collectedIds().toSet()
         withContext(Dispatchers.Default) {
             Chests.inCells(a, c, LocalDate.now().toEpochDay()).filter { it.id !in done }

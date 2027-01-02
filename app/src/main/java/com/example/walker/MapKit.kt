@@ -22,7 +22,6 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.FillLayer
-import org.maplibre.android.style.layers.Layer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.sources.GeoJsonSource
@@ -39,10 +38,14 @@ const val MIN_ZOOM = 3.0
 
 enum class Follow { OFF, CENTERED, FOLLOW }
 
-/** Настройки укрупнения: размер чанка (клеток в стороне), размер сектора (чанков в стороне), пороги появления. */
-data class LodConfig(val k: Int = 4, val m: Int = 8, val chunkThr: Int = 2, val sectorThr: Int = 2) {
-    val chunkSize get() = k.coerceIn(2, 8)
-    val sectorChunks get() = m.coerceIn(2, 8)
+/** Размер объекта в экранных точках (dp) -> зу/** Настройки укрупнения: размер чанка (клеток в стороне), размер сектора (чанков в стороне), пороги, заливка чанков. */
+data class LodConfig(
+    val k: Int = 16, val m: Int = 8,
+    val chunkThr: Int = 2, val sectorThr: Int = 2,
+    val fillChunks: Boolean = true
+) {
+    val chunkSize get() = k.coerceIn(2, 32)
+    val sectorChunks get() = m.coerceIn(2, 32)
     val sectorSize get() = chunkSize * sectorChunks
     val t1 get() = THR[chunkThr.coerceIn(0, 4)]
     val t2 get() = THR[sectorThr.coerceIn(0, 4)]
@@ -53,6 +56,8 @@ data class LodConfig(val k: Int = 4, val m: Int = 8, val chunkThr: Int = 2, val 
         val THR_NAMES = listOf("Очень поздно", "Поздно", "Обычно", "Рано", "Очень рано")
     }
 }
+
+data class ChestCfg(val scale: Float = 1.5f, val fromZoom: Float = 10.5f)
 
 /** Размер объекта в экранных точках (dp) -> зум, при котором он имеет такой размер. Не зависит от широты. */
 private fun zFor(size: Int, px: Double) = ln(px * Grid.N / (512.0 * size)) / ln(2.0)
@@ -75,9 +80,9 @@ class Level(val id: String, val size: Int, minU: Double, maxU: Double) {
 }
 
 /**
- * Параметры перехода «мелкий уровень -> крупный», все числа в dp размера МЕЛКОЙ единицы на экране:
- * a — крупная линия появляется (hi) и становится полной (lo); s — мелкие линии бледнеют и сужаются, затем исчезают;
- * n — крупная линия становится обычной; fi — крупная заливка появляется; fo — мелкая заливка исчезает.
+ * Переход «мелкий уровень -> крупный», все числа в dp размера МЕЛКОЙ единицы на экране:
+ * a — толстая граница крупного появляется (hi) и становится полной (lo); s — мелкие линии бледнеют и исчезают;
+ * n — крупная граница становится обычной; fi — заливка крупного появляется; fo — заливка мелкого исчезает.
  */
 private class Tr(
     val aHi: Double, val aLo: Double,
@@ -101,6 +106,10 @@ object Lod {
     var levels: List<Level> = buildLevels(LodConfig())
         private set
 
+    private const val SECTORS = "sectors-edges"
+    private const val CHUNKS = "chunks-edges"
+    private const val CHUNK_FILL = "chunks-fill"
+
     fun configure(c: LodConfig) { config = c; levels = buildLevels(c) }
 
     private fun put(style: Style, layer: Layer) {
@@ -108,8 +117,11 @@ object Lod {
     }
 
     fun reinstall(style: Style) {
-        listOf("sectors-line", "chunks-line", "cells-line", "cells-fill", "chunks-fill", "sectors-fill").forEach { style.removeLayer(it) }
-        listOf("sectors", "chunks", "cells").forEach { style.removeSource(it) }
+        listOf("sectors-edges", "chunks-edges", "chunks-fill", "cells-line", "cells-fill")
+            .forEach { if (style.getLayer(it) != null) style.removeLayer(it) }
+        listOf("sectors-edges", "chunks-edges", "chunks-fill", "cells").forEach {
+            if (style.getSource(it) != null) style.removeSource(it)
+        }
         install(style)
     }
 
@@ -118,7 +130,7 @@ object Lod {
         val k = c.chunkSize; val sec = c.sectorSize; val m = c.sectorChunks
         val t1 = c.t1; val t2 = c.t2
         val empty = FeatureCollection.fromFeatures(emptyList<Feature>())
-        levels.forEach { style.addSource(GeoJsonSource(it.id, empty)) }
+        listOf("cells", CHUNKS, SECTORS, CHUNK_FILL).forEach { style.addSource(GeoJsonSource(it, empty)) }
         val green = Color.parseColor("#2ecc71")
         val turquoise = Color.parseColor("#17c3b2")
         fun byFill() = Expression.interpolate(
@@ -127,37 +139,36 @@ object Lod {
         )
         val dark = "#145a32"
 
-        // Заливки: сначала самые крупные
-        put(style, FillLayer("sectors-fill", "sectors").withProperties(
-            fillColor(byFill()),
-            fillOpacity(interp(sec, 2.5 to 0f, 10.0 to 0.45f, m * T2.fiLo * t2 to 0.45f, m * T2.fiHi * t2 to 0f))))
-        put(style, FillLayer("chunks-fill", "chunks").withProperties(
+        // 1. Заливка чанков (если включена) — исчезает, когда проступают сектора
+        put(style, FillLayer(CHUNK_FILL, CHUNK_FILL).withProperties(
             fillColor(byFill()),
             fillOpacity(interp(k, T2.foLo * t2 to 0f, T2.foHi * t2 to 0.45f, k * T1.fiLo * t1 to 0.45f, k * T1.fiHi * t1 to 0f))))
+        // 2. Заливка клеток
         put(style, FillLayer("cells-fill", "cells").withProperties(
             fillColor("#2ecc71"),
             fillOpacity(interp(1, T1.foLo * t1 to 0f, T1.foHi * t1 to 0.45f))))
-
-        // Линии: сверху самые крупные
+        // 3. Сетка клеток
         put(style, LineLayer("cells-line", "cells").withProperties(
             lineColor(dark),
             lineOpacity(interp(1, T1.sEnd * t1 to 0f, T1.sMid * t1 to 0.15f, T1.sHi * t1 to 0.9f, T1.sHi * 1.5 * t1 to 1f)),
             lineWidth(interp(1, T1.sEnd * t1 to 0.2f, T1.sMid * t1 to 0.5f, T1.sHi * t1 to 1.5f, 150.0 to 2f, 600.0 to 2.5f))))
-        put(style, LineLayer("chunks-line", "chunks").withProperties(
+        // 4. Границы между соседними чанками
+        put(style, LineLayer(CHUNKS, CHUNKS).withProperties(
             lineColor(dark),
-            lineOpacity(interp(k, T2.sEnd * t2 to 0f, T2.sMid * t2 to 0.15f, T2.sHi * t2 to 0.9f,
+            lineOpacity(interp(k, T2.sEnd * t2 to 0f, T2.sMid * t2 to 0.1f, T2.sHi * t2 to 0.5f,
                 k * T1.nLo * t1 to 1f, k * T1.aLo * t1 to 1f, k * T1.aHi * t1 to 0f)),
             lineWidth(interp(k, T2.sEnd * t2 to 0.2f, T2.sMid * t2 to 0.5f, T2.sHi * t2 to 1.3f,
                 k * T1.nLo * t1 to 1.3f, k * T1.nHi * t1 to 2.6f, k * T1.aLo * t1 to 2.6f, k * T1.aHi * t1 to 1f))))
-        put(style, LineLayer("sectors-line", "sectors").withProperties(
+        // 5. Границы между соседними секторами
+        put(style, LineLayer(SECTORS, SECTORS).withProperties(
             lineColor(dark),
             lineOpacity(interp(sec, 2.5 to 0f, 10.0 to 1f, m * T2.aLo * t2 to 1f, m * T2.aHi * t2 to 0f)),
             lineWidth(interp(sec, 2.5 to 0.6f, 10.0 to 1.3f, m * T2.nLo * t2 to 1.3f, m * T2.nHi * t2 to 2.6f,
                 m * T2.aLo * t2 to 2.6f, m * T2.aHi * t2 to 1f))))
     }
 
-    /** Цвет блока определяется только заполненностью (корень — чтобы редкие блоки отличались заметнее). */
-    fun feature(b: Block, f: Int): Feature {
+    /** Цвет заливки зависит только от заполненности (корень — чтобы редкие блоки отличались заметнее). */
+    fun fill(b: Block, f: Int): Feature {
         val w = Grid.lon(b.gx * f); val e = Grid.lon((b.gx + 1) * f)
         val n = Grid.lat(b.gy * f); val s = Grid.lat((b.gy + 1) * f)
         val poly = Polygon.fromLngLats(listOf(listOf(
@@ -166,71 +177,68 @@ object Lod {
         feature.addNumberProperty("fill", sqrt(b.n.toDouble() / (f * f)))
         return feature
     }
+
+    private fun edge(f: Int, gx: Int, gy: Int, dir: Int): Feature {
+        val w = Grid.lon(gx * f); val e = Grid.lon((gx + 1) * f)
+        val n = Grid.lat(gy * f); val s = Grid.lat((gy + 1) * f)
+        val pts = when (dir) {
+            0 -> listOf(Point.fromLngLat(w, n), Point.fromLngLat(e, n))
+            1 -> listOf(Point.fromLngLat(e, n), Point.fromLngLat(e, s))
+            2 -> listOf(Point.fromLngLat(w, s), Point.fromLngLat(e, s))
+            else -> listOf(Point.fromLngLat(w, n), Point.fromLngLat(w, s))
+        }
+        return Feature.fromGeometry(org.maplibre.geojson.LineString.fromLngLats(pts))
+    }
+
+    /** Границы только между соседними заполненными блоками: «сетка», а не рамка вокруг прогулки. */
+    private fun borders(blocks: List<Block>, f: Int): List<Feature> {
+        val have = HashSet<Long>()
+        for (b in blocks) have.add(b.gx.toLong() shl 32 or (b.gy.toLong() and 0xffffffffL))
+        val out = ArrayList<Feature>(blocks.size * 2)
+        for (b in blocks) {
+            for (d in 0..3) {
+                val nx = b.gx + if (d == 1) 1 else if (d == 3) -1 else 0
+                val ny = b.gy + if (d == 2) 1 else if (d == 0) -1 else 0
+                if (have.contains(nx.toLong() shl 32 or (ny.toLong() and 0xffffffffL))) out.add(edge(f, b.gx, b.gy, d))
+            }
+        }
+        return out
+    }
+
+    fun update(style: Style, cells: Style) { /* не используется */ }
+
+    /** Пересобирает геометрию уровней для текущего вида. */
+    suspend fun refresh(style: Style, z: Double, a: Cell, c: Cell, cfg: LodConfig, dao: WalkDao) {
+        val k = cfg.chunkSize; val sec = cfg.sectorSize; val m = cfg.sectorChunks
+        val chunkLevel = levels[1]; val sectorLevel = levels[0]
+        val cellsSrc = style.getSourceAs<GeoJsonSource>("cells")
+        if (z < chunkLevel.minZoom || z > chunkLevel.maxZoom) cellsSrc?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
+        else {
+            val blocks = dao.blocksIn(1, a.x, c.x, a.y, c.y)
+            cellsSrc?.setGeoJson(FeatureCollection.fromFeatures(blocks.map { fill(it, 1) }))
+        }
+        val chunkSrc = style.getSourceAs<GeoJsonSource>(CHUNKS)
+        val chunkFillSrc = style.getSourceAs<GeoJsonSource>(CHUNK_FILL)
+        val needChunks = z >= chunkLevel.minZoom && z <= chunkLevel.maxZoom
+        if (!needChunks) {
+            chunkSrc?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
+            chunkFillSrc?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
+        } else {
+            val blocks = dao.blocksIn(k, (a.x / k) * k, (c.x / k) * k + k - 1, (a.y / k) * k, (c.y / k) * k + k - 1)
+            chunkSrc?.setGeoJson(FeatureCollection.fromFeatures(borders(blocks, k)))
+            chunkFillSrc?.setGeoJson(FeatureCollection.fromFeatures(if (cfg.fillChunks) blocks.map { fill(it, k) } else emptyList()))
+        }
+        val secSrc = style.getSourceAs<GeoJsonSource>(SECTORS)
+        if (z < sectorLevel.minZoom || z > sectorLevel.maxZoom) secSrc?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
+        else {
+            val blocks = dao.blocksIn(sec, (a.x / sec) * sec, (c.x / sec) * sec + sec - 1, (a.y / sec) * sec, (c.y / sec) * sec + sec - 1)
+            val agg = blocks.groupBy { Block(it.gx / m, it.gy / m, 0) }.map { Block(it.key.gx, it.key.gy, it.value.sumOf { b -> b.n }) }
+            secSrc?.setGeoJson(FeatureCollection.fromFeatures(borders(agg, sec)))
+        }
+    }
 }
 
-/** Управление картой извне: масштаб, север, режим «следовать за пользователем». */
-class MapController {
-    var map: MapLibreMap? = null
-    var pendingCenter = false
-    val follow = MutableStateFlow(Follow.OFF)
-    val bearing = MutableStateFlow(0f)
-    val preview = MutableStateFlow<Location?>(null)
-    private var client: FusedLocationProviderClient? = null
-    private val cb = object : LocationCallback() {
-        override fun onLocationResult(r: LocationResult) { r.lastLocation?.let { preview.value = it } }
-    }
-
-    fun zoomIn() { map?.animateCamera(CameraUpdateFactory.zoomIn()) }
-    fun zoomOut() { map?.animateCamera(CameraUpdateFactory.zoomOut()) }
-    fun resetNorth() { map?.animateCamera(CameraUpdateFactory.bearingTo(0.0)) }
-
-    /** Центрирует на пользователе; если карта сильно отдалена, приближает. */
-    fun centerFirst(l: Location) {
-        val m = map ?: return
-        val ll = LatLng(l.latitude, l.longitude)
-        val update = if (m.cameraPosition.zoom < 14.0) CameraUpdateFactory.newLatLngZoom(ll, 16.0) else CameraUpdateFactory.newLatLng(ll)
-        m.animateCamera(update, 500)
-    }
-
-    /** Следование: масштаб не меняется. */
-    fun centerOn(l: Location) {
-        map?.animateCamera(CameraUpdateFactory.newLatLng(LatLng(l.latitude, l.longitude)), 500)
-    }
-
-    /** Пока прогулка не идёт, местоположение для кнопки берём из короткого опроса GPS. */
-    fun startPreview(ctx: Context) {
-        if (client != null) return
-        try {
-            val c = LocationServices.getFusedLocationProviderClient(ctx)
-            client = c
-            c.requestLocationUpdates(LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L).build(), cb, Looper.getMainLooper())
-        } catch (e: SecurityException) { client = null }
-    }
-
-    fun stopPreview() {
-        client?.removeLocationUpdates(cb)
-        client = null
-    }
-}
-
-/** Иконка сундука рисуется кодом, отдельные файлы не нужны. */
-object ChestIcon {
-    fun bitmap(): Bitmap {
-        val s = 96
-        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4f; strokeJoin = Paint.Join.ROUND }
-        val dark = Color.parseColor("#3e2208")
-        val gold = Color.parseColor("#f1c40f")
-        val goldDark = Color.parseColor("#7d6608")
-
-        val body = RectF(12f, 46f, 84f, 82f)
-        fill.color = Color.parseColor("#8d5524"); c.drawRoundRect(body, 6f, 6f, fill)
-        line.color = dark; c.drawRoundRect(body, 6f, 6f, line)
-
-        val lid = Path().apply {
-            moveTo(12f, 46f); lineTo(12f, 36f); quadTo(48f, 4f, 84f, 36f); lineTo(84f, 46f); close()
+12f, 36f); quadTo(48f, 4f, 84f, 36f); lineTo(84f, 46f); close()
         }
         fill.color = Color.parseColor("#a9672c"); c.drawPath(lid, fill)
         line.color = dark; c.drawPath(lid, line)
